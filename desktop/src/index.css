@@ -1,0 +1,164 @@
+@import "tailwindcss";
+@import "./theme/tokens.css";
+
+@theme {
+  --font-sans: "Space Grotesk", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  --color-racing: #0b0b0b;
+  --color-surface: #161616;
+  --color-graphite: #1f1f1f;
+  --color-raised: #2a2a2a;
+  --color-fda: #e10600;
+  --color-dark-red: #8b0000;
+  --color-silver: #a8a8a8;
+  --color-mint: #10b981;
+  --color-amber: #f59e0b;
+  --color-line: rgb(255 255 255 / 10%);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    color-scheme: dark;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-display);
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+}
+
+@layer components {
+  .tabular {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .fda-panel {
+    background-color: var(--bg-panel);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-panel);
+  }
+
+  .fda-eyebrow {
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-secondary);
+  }
+
+  /* 8-State Interactive Primitives */
+  .btn-base {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border-radius: var(--radius-control);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    line-height: 1.25rem;
+    cursor: pointer;
+    user-select: none;
+    border: 1px solid transparent;
+    transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+      border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+      color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+      transform 60ms ease-out;
+  }
+
+  .btn-base:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
+  }
+
+  .btn-base:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  .btn-base:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .btn-primary {
+    background-color: var(--fda-red);
+    color: var(--text-primary);
+  }
+
+  .btn-primary:hover:not(:disabled) {
+    background-color: var(--fda-red-hover);
+  }
+
+  .btn-secondary {
+    background-color: var(--bg-elevated);
+    border-color: var(--border-subtle);
+    color: var(--text-primary);
+  }
+
+  .btn-secondary:hover:not(:disabled) {
+    background-color: #363636;
+    border-color: var(--border-strong);
+  }
+
+  .btn-ghost {
+    background-color: transparent;
+    color: var(--text-secondary);
+  }
+
+  .btn-ghost:hover:not(:disabled) {
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+  }
+
+  .fda-input {
+    width: 100%;
+    background-color: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-control);
+    color: var(--text-primary);
+    font-size: 0.8125rem;
+    padding: 0.45rem 0.65rem;
+    transition: border-color 140ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .fda-input:hover:not(:disabled) {
+    border-color: var(--border-strong);
+  }
+
+  .fda-input:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 1px;
+    border-color: transparent;
+  }
+
+  .fda-input:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+
+/* Subtle motorsport scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-panel);
+}
+
+::-webkit-scrollbar-thumb {
+  background: #444444;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #5a5a5a;
+}

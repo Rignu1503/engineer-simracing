@@ -1,0 +1,38 @@
+:root {
+  /* Official FDA Brand Palette — Figma Make Spec */
+  --fda-black: #0b0b0b;        /* Negro Racing */
+  --fda-surface: #161616;      /* Panel principal */
+  --fda-graphite: #1f1f1f;     /* Gris Grafito — tarjetas anidadas */
+  --fda-raised: #2a2a2a;       /* Gris Fondo — controles elevados */
+  --fda-silver: #a8a8a8;       /* Gris Plata */
+  --fda-white: #ffffff;        /* Blanco Competencia */
+  --fda-red: #e10600;          /* Rojo FDA */
+  --fda-red-hover: #c50700;
+  --fda-red-dark: #8b0000;     /* Rojo Oscuro */
+
+  /* Semantic Console Tokens */
+  --bg-canvas: var(--fda-black);
+  --bg-panel: var(--fda-surface);
+  --bg-surface: var(--fda-graphite);
+  --bg-elevated: var(--fda-raised);
+  --border-subtle: rgb(255 255 255 / 10%);
+  --border-strong: rgb(255 255 255 / 20%);
+
+  --text-primary: var(--fda-white);
+  --text-secondary: var(--fda-silver);
+  --text-muted: #949494;
+
+  --accent-primary: var(--fda-red);
+  --accent-dark: var(--fda-red-dark);
+  --status-optimal: #10b981;
+  --status-warning: #f59e0b;
+  --status-critical: var(--fda-red);
+
+  /* Typography */
+  --font-display: "Space Grotesk", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+
+  /* Technical radii */
+  --radius-panel: 6px;
+  --radius-control: 4px;
+}

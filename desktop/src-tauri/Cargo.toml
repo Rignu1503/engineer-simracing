@@ -1,0 +1,53 @@
+[package]
+name = "fda-race-engineer"
+version = "0.1.0"
+description = "Ingeniero virtual de competición exclusivo para FDA (Federación De Automovilismo)."
+authors = ["FDA (Federación De Automovilismo)"]
+edition = "2021"
+default-run = "fda-race-engineer"
+
+[lib]
+name = "fda_race_engineer_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "fda-race-engineer"
+path = "src/main.rs"
+
+[[bin]]
+name = "ac1-probe"
+path = "src/bin/ac1_probe.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+regex = "1"
+once_cell = "1"
+uuid = { version = "1", features = ["v4"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+cpal = "0.15"
+hound = "3.5"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Media_Multimedia",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_XboxController",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = 3

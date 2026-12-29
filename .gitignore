@@ -1,0 +1,22 @@
+# Node / Frontend
+node_modules/
+desktop/dist/
+desktop/.vite/
+*.local
+
+# Rust / Tauri
+target/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+
+# Local runtime data (profiles, downloaded models, SQLite sessions)
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
