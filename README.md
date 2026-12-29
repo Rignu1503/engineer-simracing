@@ -1,5 +1,7 @@
 # FDA Race Engineer (100% Rust + Tauri v2)
 
+[![CI & Windows Build](https://github.com/Rignu1503/engineer-simracing/actions/workflows/ci-and-build.yml/badge.svg)](https://github.com/Rignu1503/engineer-simracing/actions/workflows/ci-and-build.yml)
+
 Ingeniero virtual de competición exclusivo para **FDA (Federación De Automovilismo)**, compilado en **Rust nativo + Tauri v2 + React 19/TypeScript** en un único ejecutable `.exe` e instalador de Windows — **sin Python, sin consola negra y con mínimo consumo de RAM (~30–60 MB en reposo)**.
 
 ## Qué incluye esta versión
@@ -55,3 +57,7 @@ pnpm --dir desktop tauri build
 - [docs/architecture.md](docs/architecture.md)
 - [docs/ac1_shared_memory_notes.md](docs/ac1_shared_memory_notes.md)
 - [docs/pitstop_limitations.md](docs/pitstop_limitations.md)
+
+## Licencia
+
+Uso exclusivo para **FDA (Federación De Automovilismo)** — Todos los derechos reservados. Consulta los términos completos en [LICENSE](LICENSE).

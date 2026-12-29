@@ -1,0 +1,142 @@
+name: CI & Windows Build
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Validación CI (Rust + Clippy + TypeScript + Vitest)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+
+      - name: Configurar Rust estable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Caché de compilación Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "desktop/src-tauri -> target"
+
+      - name: Instalar dependencias frontend
+        run: pnpm --dir desktop install --frozen-lockfile
+
+      - name: Verificar tipos TypeScript estricto
+        run: pnpm --dir desktop exec tsc --noEmit
+
+      - name: Ejecutar suite Vitest
+        run: pnpm --dir desktop test -- --run
+
+      - name: Analizar Rust con Clippy (-D warnings)
+        run: cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Ejecutar tests unitarios y de integración en Rust
+        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
+
+  build-windows:
+    name: Build Windows x64 (.exe + NSIS + MSI)
+    needs: verify
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+
+      - name: Configurar Rust estable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Caché de compilación Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "desktop/src-tauri -> target"
+
+      - name: Instalar dependencias frontend
+        run: pnpm --dir desktop install --frozen-lockfile
+
+      - name: Compilar ejecutable e instaladores Tauri v2 (Release)
+        run: pnpm --dir desktop tauri build
+
+      - name: Empaquetar binarios y generar hashes SHA-256
+        shell: pwsh
+        run: |
+          $outDir = "dist-artifacts"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          Copy-Item -LiteralPath "desktop/src-tauri/target/release/fda-race-engineer.exe" -Destination $outDir
+          Copy-Item -Path "desktop/src-tauri/target/release/bundle/nsis/*-setup.exe" -Destination $outDir
+          Copy-Item -Path "desktop/src-tauri/target/release/bundle/msi/*.msi" -Destination $outDir
+
+          $hashes = Get-ChildItem -Path $outDir -File | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          }
+          $hashes | Set-Content -Path (Join-Path $outDir "SHA256SUMS.txt") -Encoding UTF8
+          Get-ChildItem -Path $outDir | Format-Table Name, Length -AutoSize
+
+      - name: Subir artefactos Windows x64 a GitHub Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: fda-race-engineer-windows-x64-${{ github.sha }}
+          path: dist-artifacts/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publicar GitHub Release en tags v*
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-artifacts/*
+          generate_release_notes: true
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}

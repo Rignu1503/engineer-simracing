@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "Ingeniero virtual de competición exclusivo para FDA (Federación De Automovilismo)."
 authors = ["FDA (Federación De Automovilismo)"]
 edition = "2021"
+license-file = "../../LICENSE"
+publish = false
 default-run = "fda-race-engineer"
 
 [lib]

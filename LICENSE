@@ -1,0 +1,47 @@
+LICENCIA PROPIETARIA DE USO EXCLUSIVO — FDA (FEDERACIÓN DE AUTOMOVILISMO)
+=========================================================================
+
+Copyright (c) 2026 FDA (Federación De Automovilismo).
+Todos los derechos reservados / All Rights Reserved.
+
+1. TITULARIDAD Y PROPIEDAD INTELECTUAL
+El software "FDA Race Engineer", incluyendo su código fuente en Rust y
+TypeScript, arquitectura, algoritmos de telemetría y estrategia, motores de
+análisis 2D/3D, activos visuales, logotipos, documentación e instaladores
+compilados (en adelante, el "Software"), es propiedad exclusiva y confidencial
+de FDA (Federación De Automovilismo).
+
+2. CONCESIÓN LIMITADA DE USO INTERNO
+Se concede permiso únicamente a pilotos oficiales, ingenieros de pista,
+comisarios deportivos y personal técnico expresamente autorizado por FDA para
+instalar y ejecutar el Software con fines internos de entrenamiento,
+clasificación, análisis de telemetría y competición dentro de las actividades
+oficiales de FDA.
+
+3. RESTRICCIONES ESTRICTAS
+Sin la autorización previa, expresa y por escrito de FDA, queda estrictamente
+prohibido:
+  a) Copiar, publicar, redistribuir, sublicenciar, vender, alquilar o ceder el
+     Software (en código fuente o binarios ejecutables) a terceros ajenos a FDA.
+  b) Utilizar el Software, su identidad visual o sus componentes en ligas,
+     equipos, plataformas comerciales o proyectos externos a FDA.
+  c) Eliminar, ocultar o alterar los avisos de derechos de autor, marcas o
+     etiquetas de "USO EXCLUSIVO FDA" presentes en la interfaz o en el código.
+  d) Descompilar, realizar ingeniería inversa o crear obras derivadas para su
+     distribución fuera de FDA.
+
+4. EXENCIÓN DE GARANTÍA Y LIMITACIÓN DE RESPONSABILIDAD
+EL SOFTWARE SE PROPORCIONA "TAL CUAL" ("AS IS"), SIN GARANTÍAS DE NINGÚN TIPO,
+EXPRESAS O IMPLÍCITAS, INCLUYENDO, ENTRE OTRAS, LAS GARANTÍAS DE
+COMERCIABILIDAD, IDONEIDAD PARA UN PROPÓSITO PARTICULAR O AUSENCIA DE
+INFRACCIÓN. EN NINGÚN CASO FDA NI SUS AUTORES SERÁN RESPONSABLES DE RECLAMOS,
+DAÑOS DIRECTOS, INDIRECTOS O INCIDENTALES DERIVADOS DEL USO O IMPOSIBILIDAD DE
+USO DEL SOFTWARE.
+
+-------------------------------------------------------------------------
+ENGLISH SUMMARY — PROPRIETARY LICENSE (ALL RIGHTS RESERVED)
+Copyright (c) 2026 FDA (Federación De Automovilismo). All Rights Reserved.
+This software and its source code are proprietary and confidential to FDA.
+Unauthorized copying, redistribution, modification, public sharing, or
+commercial use outside authorized FDA motorsport activities is strictly
+prohibited without prior written permission from FDA.
