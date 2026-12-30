@@ -1,4 +1,4 @@
-//! FDA Race Engineer library entry wiring Tauri v2 commands, voice diagnostics, and Push-to-Talk.
+//! FDA Race Engineer library entry wiring Tauri v2 commands, Car/Track hub, setup validation, and voice.
 
 pub mod ai;
 pub mod analysis;
@@ -15,13 +15,17 @@ use std::sync::Arc;
 
 use tauri::State;
 
+use crate::ai::dialogue_catalog::DialogueCatalogStatus;
+use crate::ai::llm_daemon::LocalLlmStatus;
 use crate::core::diagnostics::{
     AudioInputDeviceInfo, MicTestResult, SystemDiagnosticsSnapshot,
 };
 use crate::core::models::{
-    AcSetupFileInfo, AppSettings, CarProfile, ControllerButtonBinding, DriverReplyPayload,
-    EngineerStateSnapshot, LapComparisonResult, PitConfirmResponse, PitStopPlan, PitStopRequest,
-    ReferenceLapRecord, SessionRecord, StoredLapRecord, VoiceStatus,
+    AcSetupFileInfo, AppSettings, CarProfile, CarTrackGroupSummary, CarTrackOverview,
+    ControllerButtonBinding, DriverReplyPayload, EngineerStateSnapshot, FuelStrategySnapshot,
+    LapComparisonResult, PitConfirmResponse, PitStopPlan, PitStopRequest, RaceRulesConfig,
+    RaceRulesPresetRecord, ReferenceLapRecord, SessionRecord, SetupDiffReport,
+    SimulateStrategyRequest, StoredLapRecord, StrategyWorkspacePayload, VoiceStatus,
 };
 use crate::core::runtime::EngineerRuntime;
 use crate::simulators::assetto_corsa::car_data::auto_detect_ac_install_dir;
@@ -32,15 +36,6 @@ type RuntimeState<'a> = State<'a, Arc<EngineerRuntime>>;
 #[tauri::command]
 fn get_state(runtime: RuntimeState<'_>) -> EngineerStateSnapshot {
     runtime.get_snapshot()
-}
-
-#[tauri::command]
-fn switch_simulator_source(
-    source: String,
-    reset_replay: Option<bool>,
-    runtime: RuntimeState<'_>,
-) -> EngineerStateSnapshot {
-    runtime.switch_simulator_source(&source, reset_replay.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -65,13 +60,16 @@ fn cancel_pit_stop(runtime: RuntimeState<'_>) -> PitStopPlan {
 }
 
 #[tauri::command]
-fn send_driver_message(
+async fn send_driver_message(
     text: String,
     origin: Option<String>,
     runtime: RuntimeState<'_>,
-) -> DriverReplyPayload {
+) -> Result<DriverReplyPayload, String> {
+    let rt = Arc::clone(&*runtime);
     let origin_str = origin.unwrap_or_else(|| "TEXT".to_string());
-    runtime.handle_driver_message(&text, &origin_str)
+    tauri::async_runtime::spawn_blocking(move || rt.handle_driver_message(&text, &origin_str))
+        .await
+        .map_err(|e| format!("Error procesando mensaje del piloto: {e}"))
 }
 
 #[tauri::command]
@@ -176,7 +174,86 @@ fn detect_ac_install_dir() -> Option<String> {
 
 #[tauri::command]
 fn list_sessions(limit: Option<usize>, runtime: RuntimeState<'_>) -> Vec<SessionRecord> {
-    runtime.list_sessions(limit.unwrap_or(50))
+    runtime.list_sessions(limit.unwrap_or(100))
+}
+
+#[tauri::command]
+fn list_car_track_groups(runtime: RuntimeState<'_>) -> Vec<CarTrackGroupSummary> {
+    runtime.list_car_track_groups()
+}
+
+#[tauri::command]
+fn get_car_track_overview(
+    car_model: String,
+    track_name: String,
+    track_config: Option<String>,
+    session_kind_filter: Option<String>,
+    runtime: RuntimeState<'_>,
+) -> Result<CarTrackOverview, String> {
+    runtime
+        .get_car_track_overview(
+            &car_model,
+            &track_name,
+            track_config.as_deref().unwrap_or(""),
+            session_kind_filter.as_deref().unwrap_or("ALL"),
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn pin_car_track_base_setup(
+    car_model: String,
+    track_name: String,
+    track_config: Option<String>,
+    chassis_hash: Option<String>,
+    runtime: RuntimeState<'_>,
+) -> Result<(), String> {
+    runtime
+        .pin_car_track_base_setup(
+            &car_model,
+            &track_name,
+            track_config.as_deref().unwrap_or(""),
+            chassis_hash.as_deref(),
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn assign_session_setup(
+    session_id: i64,
+    car_model: String,
+    track_name: String,
+    setup_hash: Option<String>,
+    custom_name: Option<String>,
+    runtime: RuntimeState<'_>,
+) -> Result<(), String> {
+    runtime
+        .assign_session_setup(
+            session_id,
+            &car_model,
+            &track_name,
+            setup_hash.as_deref(),
+            custom_name.as_deref(),
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn compare_setups_diff(
+    car_model: String,
+    track_name: String,
+    left_chassis_hash: String,
+    right_chassis_hash: String,
+    runtime: RuntimeState<'_>,
+) -> Result<SetupDiffReport, String> {
+    runtime
+        .compare_setups_diff(
+            &car_model,
+            &track_name,
+            &left_chassis_hash,
+            &right_chassis_hash,
+        )
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -255,6 +332,100 @@ fn list_ac_setups(
     runtime.list_ac_setups(&car_model, &track_name)
 }
 
+#[tauri::command]
+fn get_local_llm_status(runtime: RuntimeState<'_>) -> LocalLlmStatus {
+    runtime.get_local_llm_status()
+}
+
+#[tauri::command]
+fn set_local_llm_enabled(
+    enabled: bool,
+    runtime: RuntimeState<'_>,
+) -> Result<LocalLlmStatus, String> {
+    runtime
+        .set_local_llm_enabled(enabled)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_dialogue_catalog_status(runtime: RuntimeState<'_>) -> DialogueCatalogStatus {
+    runtime.get_dialogue_catalog_status()
+}
+
+#[tauri::command]
+fn reload_dialogue_catalog(runtime: RuntimeState<'_>) -> DialogueCatalogStatus {
+    runtime.reload_dialogue_catalog()
+}
+
+#[tauri::command]
+fn get_strategy_workspace(
+    car_model: Option<String>,
+    track_name: Option<String>,
+    track_config: Option<String>,
+    runtime: RuntimeState<'_>,
+) -> StrategyWorkspacePayload {
+    runtime.get_strategy_workspace(
+        car_model.as_deref(),
+        track_name.as_deref(),
+        track_config.as_deref(),
+    )
+}
+
+#[tauri::command]
+fn simulate_race_strategy(
+    request: SimulateStrategyRequest,
+    runtime: RuntimeState<'_>,
+) -> Result<StrategyWorkspacePayload, String> {
+    runtime
+        .simulate_race_strategy(request)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_race_rules_preset(
+    name: String,
+    car_model: String,
+    track_name: String,
+    track_config: Option<String>,
+    rules: RaceRulesConfig,
+    runtime: RuntimeState<'_>,
+) -> Result<RaceRulesPresetRecord, String> {
+    runtime
+        .save_race_rules_preset(
+            &name,
+            &car_model,
+            &track_name,
+            track_config.as_deref().unwrap_or(""),
+            rules,
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_race_rules_preset(preset_id: String, runtime: RuntimeState<'_>) -> Result<(), String> {
+    runtime
+        .delete_race_rules_preset(&preset_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn pin_active_strategy(
+    plan_id: Option<String>,
+    runtime: RuntimeState<'_>,
+) -> FuelStrategySnapshot {
+    runtime.pin_active_strategy(plan_id)
+}
+
+#[tauri::command]
+fn apply_strategy_to_pit_stop(
+    plan_id: Option<String>,
+    runtime: RuntimeState<'_>,
+) -> Result<PitStopPlan, String> {
+    runtime
+        .apply_strategy_to_pit_stop(plan_id.as_deref(), "UI_STRATEGY")
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let runtime =
@@ -271,7 +442,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_state,
-            switch_simulator_source,
             prepare_pit_stop,
             confirm_pit_stop,
             cancel_pit_stop,
@@ -290,6 +460,11 @@ pub fn run() {
             upsert_car_profile,
             detect_ac_install_dir,
             list_sessions,
+            list_car_track_groups,
+            get_car_track_overview,
+            pin_car_track_base_setup,
+            assign_session_setup,
+            compare_setups_diff,
             list_session_laps,
             list_reference_laps,
             compare_laps,
@@ -297,7 +472,17 @@ pub fn run() {
             import_reference_fdalap,
             delete_reference_lap,
             set_active_reference_lap,
-            list_ac_setups
+            list_ac_setups,
+            get_local_llm_status,
+            set_local_llm_enabled,
+            get_dialogue_catalog_status,
+            reload_dialogue_catalog,
+            get_strategy_workspace,
+            simulate_race_strategy,
+            save_race_rules_preset,
+            delete_race_rules_preset,
+            pin_active_strategy,
+            apply_strategy_to_pit_stop
         ]);
 
     let app = builder

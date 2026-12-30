@@ -168,7 +168,7 @@ export function build2DProjector(
   };
 }
 
-/** Synthesizes a 13m track ribbon when `track_ribbon` was omitted (e.g. unit test fixtures). */
+/** Synthesizes a calibrated dual-line envelope ribbon when `track_ribbon` was omitted. */
 export function ensureTrackRibbon(
   bins: ReadonlyArray<AlignedTraceBin>,
   trackRibbon?: ReadonlyArray<TrackRibbonPoint>,
@@ -188,10 +188,18 @@ export function ensureTrackRibbon(
     const prev = bins[i > 0 ? i - 1 : closed ? n - 1 : 0];
     const next = bins[i + 1 < n ? i + 1 : closed ? 0 : n - 1];
     const cur = bins[i];
-    const y = cur.ref_y ?? 0;
 
-    let fx = next.ref_x - prev.ref_x;
-    let fz = next.ref_z - prev.ref_z;
+    const midX = (cur.ref_x + cur.target_x) * 0.5;
+    const midY = ((cur.ref_y ?? 0) + (cur.target_y ?? 0)) * 0.5;
+    const midZ = (cur.ref_z + cur.target_z) * 0.5;
+
+    const prevMidX = (prev.ref_x + prev.target_x) * 0.5;
+    const prevMidZ = (prev.ref_z + prev.target_z) * 0.5;
+    const nextMidX = (next.ref_x + next.target_x) * 0.5;
+    const nextMidZ = (next.ref_z + next.target_z) * 0.5;
+
+    let fx = nextMidX - prevMidX;
+    let fz = nextMidZ - prevMidZ;
     const fl = Math.hypot(fx, fz) || 1;
     fx /= fl;
     fz /= fl;
@@ -199,17 +207,27 @@ export function ensureTrackRibbon(
     const rx = -fz;
     const rz = fx;
 
+    const latRef = (cur.ref_x - midX) * rx + (cur.ref_z - midZ) * rz;
+    const latTgt = (cur.target_x - midX) * rx + (cur.target_z - midZ) * rz;
+    const halfLeft = Math.max(DEFAULT_HALF_WIDTH_M, -Math.min(latRef, latTgt) + 1.35);
+    const halfRight = Math.max(DEFAULT_HALF_WIDTH_M, Math.max(latRef, latTgt) + 1.35);
+
+    const lx = midX - rx * halfLeft;
+    const lz = midZ - rz * halfLeft;
+    const rgtX = midX + rx * halfRight;
+    const rgtZ = midZ + rz * halfRight;
+
     out.push({
       distance_m: cur.distance_m,
-      left_x: cur.ref_x - rx * DEFAULT_HALF_WIDTH_M,
-      left_y: y,
-      left_z: cur.ref_z - rz * DEFAULT_HALF_WIDTH_M,
-      right_x: cur.ref_x + rx * DEFAULT_HALF_WIDTH_M,
-      right_y: y,
-      right_z: cur.ref_z + rz * DEFAULT_HALF_WIDTH_M,
-      center_x: cur.ref_x,
-      center_y: y,
-      center_z: cur.ref_z,
+      left_x: lx,
+      left_y: midY,
+      left_z: lz,
+      right_x: rgtX,
+      right_y: midY,
+      right_z: rgtZ,
+      center_x: (lx + rgtX) * 0.5,
+      center_y: midY,
+      center_z: (lz + rgtZ) * 0.5,
     });
   }
   return out;

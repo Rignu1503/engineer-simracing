@@ -7,6 +7,10 @@ import type {
   TrackSegmentAnalysis,
 } from "../../types/engineer";
 import {
+  buildSmoothSvgSplinePath,
+  buildTrackSurfacePolygonPath,
+} from "./racingLineSpline";
+import {
   build2DProjector,
   buildTrackSegments2D,
   ensureTrackRibbon,
@@ -197,25 +201,28 @@ export const TrackLineMap = memo(function TrackLineMap({
       .join(" ");
   }, [viewRange, activeSeg2D, fullRibbon, projector]);
 
+  const zoomedTrackPaths = useMemo(() => {
+    if (!viewRange || viewRibbon.length < 2) return null;
+    const leftPts = viewRibbon.map((r) => projector.project(r.left_x, r.left_z));
+    const rightPts = viewRibbon.map((r) => projector.project(r.right_x, r.right_z));
+    return {
+      surface: buildTrackSurfacePolygonPath(leftPts, rightPts, false),
+      leftEdge: buildSmoothSvgSplinePath(leftPts, false),
+      rightEdge: buildSmoothSvgSplinePath(rightPts, false),
+    };
+  }, [viewRange, viewRibbon, projector]);
+
   const refLinePath = useMemo(() => {
     if (viewBins.length < 2) return "";
-    return viewBins
-      .map((b, i) => {
-        const p = projector.project(b.ref_x, b.ref_z);
-        return `${i === 0 ? "M" : "L"}${p.px.toFixed(1)},${p.py.toFixed(1)}`;
-      })
-      .join(" ");
-  }, [viewBins, projector]);
+    const pts = viewBins.map((b) => projector.project(b.ref_x, b.ref_z));
+    return buildSmoothSvgSplinePath(pts, isClosedLoop);
+  }, [viewBins, projector, isClosedLoop]);
 
   const targetLinePath = useMemo(() => {
     if (viewBins.length < 2) return "";
-    return viewBins
-      .map((b, i) => {
-        const p = projector.project(b.target_x, b.target_z);
-        return `${i === 0 ? "M" : "L"}${p.px.toFixed(1)},${p.py.toFixed(1)}`;
-      })
-      .join(" ");
-  }, [viewBins, projector]);
+    const pts = viewBins.map((b) => projector.project(b.target_x, b.target_z));
+    return buildSmoothSvgSplinePath(pts, isClosedLoop);
+  }, [viewBins, projector, isClosedLoop]);
 
   const zoomMarkers = useMemo(() => {
     if (!viewRange || !selectedCorner || viewBins.length === 0) return [];
@@ -387,8 +394,32 @@ export const TrackLineMap = memo(function TrackLineMap({
           }`}
           onMouseLeave={() => onCursorDistanceChange(null)}
         >
-          {/* 1. Double-walled circuit ribbon */}
-          {roadCenterPath ? (
+          {/* 1. Double-walled circuit ribbon (or true variable-width metric borders when zoomed) */}
+          {zoomedTrackPaths ? (
+            <g>
+              <path
+                d={zoomedTrackPaths.surface}
+                fill="#262930"
+                fillRule="evenodd"
+              />
+              <path
+                d={zoomedTrackPaths.leftEdge}
+                fill="none"
+                stroke="#D4D4D8"
+                strokeWidth={1.6}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path
+                d={zoomedTrackPaths.rightEdge}
+                fill="none"
+                stroke="#D4D4D8"
+                strokeWidth={1.6}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </g>
+          ) : roadCenterPath ? (
             <g>
               <path
                 d={roadCenterPath}

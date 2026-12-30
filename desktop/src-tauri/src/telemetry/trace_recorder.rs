@@ -2,8 +2,8 @@
 
 use crate::core::models::{TelemetryFrame, TraceSample};
 
-pub const TRACE_SAMPLE_INTERVAL_M: f32 = 5.0;
-pub const MAX_TRACE_SAMPLES_PER_LAP: usize = 2500;
+pub const TRACE_SAMPLE_INTERVAL_M: f32 = 3.5;
+pub const MAX_TRACE_SAMPLES_PER_LAP: usize = 4500;
 
 fn mean_opt(a: Option<f32>, b: Option<f32>) -> f32 {
     match (a, b) {
@@ -94,8 +94,8 @@ impl LapTraceRecorder {
         let slip_rear = mean_opt(frame.wheel_slip.rl, frame.wheel_slip.rr);
 
         self.samples.push(TraceSample {
-            distance_m: round_to(distance_m, 1),
-            normalized_pos: round_to(frame.normalized_spline_pos, 4),
+            distance_m: round_to(distance_m, 2),
+            normalized_pos: round_to(frame.normalized_spline_pos, 6),
             lap_time_ms: frame.current_lap_ms.max(0),
             speed_kmh: round_to(frame.speed_kmh, 1),
             gas: round_to(frame.gas, 3),
@@ -105,9 +105,9 @@ impl LapTraceRecorder {
             acc_g_lon: round_to(frame.acc_g_lon, 3),
             slip_front: round_to(slip_front, 3),
             slip_rear: round_to(slip_rear, 3),
-            pos_x: round_to(frame.car_pos_x, 2),
-            pos_y: round_to(frame.car_pos_y, 2),
-            pos_z: round_to(frame.car_pos_z, 2),
+            pos_x: round_to(frame.car_pos_x, 3),
+            pos_y: round_to(frame.car_pos_y, 3),
+            pos_z: round_to(frame.car_pos_z, 3),
             gear: frame.gear,
         });
         self.last_distance_m = distance_m;

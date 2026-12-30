@@ -42,6 +42,14 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+fn catmull_rom_1d(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    let v0 = (p2 - p0) * 0.5;
+    let v1 = (p3 - p1) * 0.5;
+    let t2 = t * t;
+    let t3 = t2 * t;
+    (2.0 * p1 - 2.0 * p2 + v0 + v1) * t3 + (-3.0 * p1 + 3.0 * p2 - 2.0 * v0 - v1) * t2 + v0 * t + p1
+}
+
 /// Computes the number of intervals `N` for a uniform distance grid `0 ..= track_length_m`
 /// (returning `N + 1` sample points from `0.0` through `track_length_m` inclusive).
 pub fn compute_grid_steps(track_length_m: f32) -> usize {
@@ -50,18 +58,60 @@ pub fn compute_grid_steps(track_length_m: f32) -> usize {
 }
 
 pub fn interpolate_trace_at(trace: &[TraceSample], target_d: f32, cursor: &mut usize) -> TraceSample {
-    while *cursor + 1 < trace.len() && trace[*cursor + 1].distance_m < target_d {
+    let n = trace.len();
+    while *cursor + 1 < n && trace[*cursor + 1].distance_m < target_d {
         *cursor += 1;
     }
-    let a = &trace[*cursor];
-    if *cursor + 1 >= trace.len() || target_d <= a.distance_m {
+    let idx = *cursor;
+    let a = &trace[idx];
+    if idx + 1 >= n || target_d <= a.distance_m {
         let mut cloned = a.clone();
         cloned.distance_m = target_d;
         return cloned;
     }
-    let b = &trace[*cursor + 1];
+    let b = &trace[idx + 1];
     let span = (b.distance_m - a.distance_m).max(1e-4);
     let t = ((target_d - a.distance_m) / span).clamp(0.0, 1.0);
+
+    // Closed-loop aware Catmull-Rom cubic spatial interpolation eliminates chord-cutting sagitta in chicanes
+    let is_closed = n >= 16
+        && ((trace[0].pos_x - trace[n - 1].pos_x).powi(2)
+            + (trace[0].pos_z - trace[n - 1].pos_z).powi(2))
+            .sqrt()
+            < 65.0;
+    let p0 = if idx > 0 {
+        &trace[idx - 1]
+    } else if is_closed {
+        &trace[n - 1]
+    } else {
+        a
+    };
+    let p3 = if idx + 2 < n {
+        &trace[idx + 2]
+    } else if is_closed {
+        &trace[0]
+    } else {
+        b
+    };
+
+    let d01 = ((a.pos_x - p0.pos_x).powi(2) + (a.pos_z - p0.pos_z).powi(2)).sqrt();
+    let d12 = ((b.pos_x - a.pos_x).powi(2) + (b.pos_z - a.pos_z).powi(2)).sqrt();
+    let d23 = ((p3.pos_x - b.pos_x).powi(2) + (p3.pos_z - b.pos_z).powi(2)).sqrt();
+    let use_spline = d12 < 32.0 && d01 < 32.0 && d23 < 32.0;
+
+    let (pos_x, pos_y, pos_z) = if use_spline {
+        (
+            catmull_rom_1d(p0.pos_x, a.pos_x, b.pos_x, p3.pos_x, t),
+            catmull_rom_1d(p0.pos_y, a.pos_y, b.pos_y, p3.pos_y, t),
+            catmull_rom_1d(p0.pos_z, a.pos_z, b.pos_z, p3.pos_z, t),
+        )
+    } else {
+        (
+            lerp(a.pos_x, b.pos_x, t),
+            lerp(a.pos_y, b.pos_y, t),
+            lerp(a.pos_z, b.pos_z, t),
+        )
+    };
 
     TraceSample {
         distance_m: target_d,
@@ -75,9 +125,9 @@ pub fn interpolate_trace_at(trace: &[TraceSample], target_d: f32, cursor: &mut u
         acc_g_lon: lerp(a.acc_g_lon, b.acc_g_lon, t),
         slip_front: lerp(a.slip_front, b.slip_front, t),
         slip_rear: lerp(a.slip_rear, b.slip_rear, t),
-        pos_x: lerp(a.pos_x, b.pos_x, t),
-        pos_y: lerp(a.pos_y, b.pos_y, t),
-        pos_z: lerp(a.pos_z, b.pos_z, t),
+        pos_x,
+        pos_y,
+        pos_z,
         gear: if t < 0.5 { a.gear } else { b.gear },
     }
 }
@@ -622,6 +672,11 @@ mod tests {
             car_model: "gt3".into(),
             track_name: "nurburgring".into(),
             track_config: "gp".into(),
+            session_type: "PRACTICE".into(),
+            road_temp_c: Some(26.0),
+            setup_name: Some("base".into()),
+            setup_chassis_hash: Some("chassis_1".into()),
+            setup_trim_hash: Some("trim_1".into()),
         };
         (rec, samples)
     }

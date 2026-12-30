@@ -109,6 +109,20 @@ pub struct SystemDiagnosticsSnapshot {
     pub tts_backend: String,
     pub selected_input_device: Option<String>,
     pub active_input_device: Option<String>,
+    #[serde(default)]
+    pub llm_enabled: bool,
+    #[serde(default)]
+    pub llm_server_warm: bool,
+    #[serde(default)]
+    pub llm_model_resolved: String,
+    #[serde(default)]
+    pub llm_last_latency_ms: Option<u64>,
+    #[serde(default)]
+    pub llm_last_error: Option<String>,
+    #[serde(default)]
+    pub dialogue_catalog_path: String,
+    #[serde(default)]
+    pub dialogue_catalog_variants: usize,
     pub last_voice_capture: Option<VoiceCaptureDiagnostic>,
     pub events: Vec<DiagnosticEvent>,
 }

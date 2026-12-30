@@ -1,14 +1,14 @@
-import { Radio, Send, Volume2, VolumeX } from "lucide-react";
+import { Cpu, HelpCircle, Radio, Send, Volume2, VolumeX } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import { engineerApi } from "../services/api";
 import {
   useEngineerStore,
   useRadioLog,
-  useSimulatorSource,
   useVoice,
 } from "../state/useEngineerStore";
 import type { RadioMessage } from "../types/engineer";
 import { formatTimeClock } from "../utils/formatters";
+import { VoiceCommandsPopover } from "./VoiceCommandsPopover";
 
 const QUICK_PROMPTS: ReadonlyArray<{ label: string; text: string }> = [
   { label: "Combustible", text: "¿Cuánto combustible me queda?" },
@@ -51,12 +51,13 @@ export function RadioPanel() {
   const radioLog = useRadioLog();
   const voice = useVoice();
   const settings = useEngineerStore((s) => s.settings);
-  const simulatorSource = useSimulatorSource();
   const setSettings = useEngineerStore((s) => s.setSettings);
   const setLastError = useEngineerStore((s) => s.setLastError);
 
   const [inputText, setInputText] = useState("");
   const [isSending, setIsSending] = useState(false);
+  const [showCommandsHelp, setShowCommandsHelp] = useState(false);
+  const [isTogglingLlm, setIsTogglingLlm] = useState(false);
   const feedRef = useRef<HTMLDivElement | null>(null);
   const isPinnedToBottomRef = useRef(true);
 
@@ -93,7 +94,7 @@ export function RadioPanel() {
     try {
       const updated = await engineerApi.updateConfig({
         ...settings,
-        simulator_source: simulatorSource,
+        simulator_source: "assetto_corsa",
         tts_muted: !settings.tts_muted,
       });
       setSettings(updated);
@@ -103,6 +104,26 @@ export function RadioPanel() {
   };
 
   const isMuted = Boolean(voice?.is_muted ?? settings?.tts_muted);
+  const isLlmActive = Boolean(voice?.llm_active ?? settings?.llm_enabled);
+
+  const toggleLocalLlm = async () => {
+    if (isTogglingLlm) return;
+    setIsTogglingLlm(true);
+    setLastError(null);
+    const nextEnabled = !isLlmActive;
+    try {
+      await engineerApi.setLocalLlmEnabled(nextEnabled);
+      if (settings) {
+        setSettings({ ...settings, llm_enabled: nextEnabled });
+      }
+    } catch (err) {
+      setLastError(
+        err instanceof Error ? err.message : "No se pudo cambiar el Modo IA Local.",
+      );
+    } finally {
+      setIsTogglingLlm(false);
+    }
+  };
 
   const voiceStatusLabel =
     voice?.tts_backend === "unavailable" || voice?.tts_backend === "disabled"
@@ -116,19 +137,64 @@ export function RadioPanel() {
   return (
     <section
       data-testid="radio-panel"
-      className="fda-panel flex min-h-[240px] flex-1 flex-col overflow-hidden"
+      className="fda-panel flex h-[430px] flex-col overflow-hidden sm:h-[465px]"
       aria-label="Radio del Ingeniero"
     >
-      <header className="flex min-h-11 shrink-0 items-center justify-between gap-2 border-b border-[rgb(255_255_255/10%)] px-4 py-1.5 sm:px-[18px]">
-        <h2 className="flex shrink-0 items-center gap-2.5 text-[15px] leading-tight font-bold text-white">
+      <header className="flex min-h-11 shrink-0 items-center justify-between gap-2 border-b border-[rgb(255_255_255/10%)] px-3.5 py-1.5 sm:px-4">
+        <h2 className="flex shrink-0 items-center gap-2 text-[15px] leading-tight font-bold text-white">
           <Radio className="h-4 w-4 text-[#a8a8a8]" strokeWidth={1.5} />
-          Radio del Ingeniero
+          <span>Radio del Ingeniero</span>
         </h2>
 
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {voice?.radio_silence_label ? (
+            <button
+              type="button"
+              onClick={() => void submitMessage("Reactiva la radio")}
+              title="Clic para reactivar la radio"
+              className="shrink-0 whitespace-nowrap rounded border border-[#f59e0b]/40 bg-[#f59e0b]/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#fcd34d]"
+            >
+              {voice.radio_silence_label}
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            disabled={settings === null || isTogglingLlm}
+            onClick={() => void toggleLocalLlm()}
+            aria-pressed={isLlmActive}
+            data-testid="radio-llm-toggle-btn"
+            title={
+              isLlmActive
+                ? "Modo IA Local activo (~1.1 GB RAM). Clic para desactivar y liberar RAM."
+                : "Modo IA Local apagado (0 MB RAM). Clic para activar IA conversacional."
+            }
+            className={`btn-base min-h-7 shrink-0 gap-1 whitespace-nowrap px-2 py-0.5 text-[11px] font-medium ${
+              isLlmActive
+                ? "border border-[#38bdf8]/45 bg-[#082438] text-[#7dd3fc]"
+                : "btn-secondary text-[#a8a8a8]"
+            }`}
+          >
+            <Cpu className="h-3 w-3 shrink-0" strokeWidth={1.6} />
+            <span>{isLlmActive ? "IA ON" : "IA OFF"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowCommandsHelp((v) => !v)}
+            aria-expanded={showCommandsHelp}
+            aria-label="Ver oraciones disponibles para el ingeniero"
+            title="Ver lista de oraciones disponibles para el ingeniero"
+            className={`btn-base min-h-7 w-7 shrink-0 px-0 ${
+              showCommandsHelp ? "btn-primary text-white" : "btn-secondary text-[#a8a8a8]"
+            }`}
+          >
+            <HelpCircle className="h-3.5 w-3.5" strokeWidth={1.6} />
+          </button>
+
           {voice?.ptt_hotkey ? (
             <span
-              className="hidden max-w-[155px] truncate rounded border border-[rgb(255_255_255/10%)] bg-[#1f1f1f] px-1.5 py-0.5 font-mono text-[10px] text-[#a8a8a8] sm:inline-block"
+              className="hidden max-w-[115px] truncate rounded border border-[rgb(255_255_255/10%)] bg-[#1f1f1f] px-1.5 py-0.5 font-mono text-[10px] text-[#a8a8a8] xl:inline-block"
               title={
                 voice.ptt_controller_label
                   ? `${voice.ptt_hotkey.toUpperCase()} · ${voice.ptt_controller_label}`
@@ -140,7 +206,7 @@ export function RadioPanel() {
                 : voice.ptt_hotkey.toUpperCase()}
             </span>
           ) : null}
-          <span className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-medium ${voiceStatusLabel.cls}`}>
+          <span className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium ${voiceStatusLabel.cls}`}>
             <span className={`h-1.5 w-1.5 rounded-full ${voiceStatusLabel.dot}`} />
             {voiceStatusLabel.text}
           </span>
@@ -162,21 +228,32 @@ export function RadioPanel() {
       </header>
 
       <div className="flex flex-1 min-h-0 flex-col gap-2 px-4 py-2.5 sm:px-[18px]">
-        {/* Message Feed (strictly internal scrolling) */}
-        <div
-          ref={feedRef}
-          onScroll={handleFeedScroll}
-          role="log"
-          aria-live="polite"
-          className="flex-1 min-h-[100px] space-y-1.5 overflow-y-auto pr-1"
-        >
-          {radioLog.length === 0 ? (
-            <div className="rounded-[4px] border border-dashed border-[rgb(255_255_255/12%)] p-3 text-xs text-[#a8a8a8]">
-              Sin mensajes aún. Pregunta por combustible, vueltas restantes, ritmo o prepara una parada.
-            </div>
-          ) : (
-            radioLog.map((msg) => <RadioLogRow key={msg.id} msg={msg} />)
-          )}
+        {/* Message Feed + Floating Phrase Helper Wrapper */}
+        <div className="relative flex flex-1 min-h-0 flex-col">
+          <div
+            ref={feedRef}
+            onScroll={handleFeedScroll}
+            role="log"
+            aria-live="polite"
+            data-testid="radio-chat-feed"
+            className="flex-1 min-h-0 space-y-1.5 overflow-y-auto pr-1.5 [scrollbar-gutter:stable]"
+          >
+            {radioLog.length === 0 ? (
+              <div className="rounded-[4px] border border-dashed border-[rgb(255_255_255/12%)] p-3 text-xs text-[#a8a8a8]">
+                Sin mensajes aún. Pregunta por combustible, vueltas restantes, presiones, ritmo o prepara una parada.
+              </div>
+            ) : (
+              radioLog.map((msg) => <RadioLogRow key={msg.id} msg={msg} />)
+            )}
+          </div>
+
+          {showCommandsHelp ? (
+            <VoiceCommandsPopover
+              isLlmActive={isLlmActive}
+              onSelectPhrase={(phrase) => void submitMessage(phrase)}
+              onClose={() => setShowCommandsHelp(false)}
+            />
+          ) : null}
         </div>
 
         {/* Live mic status + real-time level meter / last STT error (never hidden from the pilot) */}

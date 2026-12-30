@@ -6,9 +6,12 @@ import { useEngineerStore } from "../state/useEngineerStore";
 import type {
   AcSetupFileInfo,
   AppSettings,
+  CarTrackGroupSummary,
+  CarTrackOverview,
   LapComparisonResult,
   ReferenceLapRecord,
   SessionRecord,
+  SetupDiffReport,
   StoredLapRecord,
 } from "../types/engineer";
 
@@ -409,10 +412,27 @@ describe("Análisis y Trazadas UI", () => {
     });
 
     expect(screen.getByLabelText("Visor 3D de trazadas")).toBeInTheDocument();
+    expect(screen.getByTestId("time-delta-diff-chart")).toBeInTheDocument();
+    expect(screen.getByTestId("time-delta-live-readout")).toHaveTextContent("Distancia:");
+    expect(screen.getByTestId("ghost-cars-3d-viewer")).toBeInTheDocument();
+    expect(screen.getByTestId("racing-line-diff-chart")).toBeInTheDocument();
     expect(screen.getByLabelText("Mapa de trazadas 2D")).toBeInTheDocument();
     expect(screen.getByLabelText("Gráficas de telemetría sincronizadas")).toBeInTheDocument();
     expect(screen.getByLabelText("Comparador de pedales y volante")).toBeInTheDocument();
     expect(screen.getByLabelText("Dónde estoy perdiendo tiempo")).toBeInTheDocument();
+
+    // RacingLineDiffChart interactive controls: Acercar, Alejar, Activar rotación, Ajustes
+    fireEvent.click(screen.getByRole("button", { name: "Acercar" }));
+    const rotBtn = screen.getByRole("button", { name: /Activar rotación/i });
+    expect(rotBtn).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(rotBtn);
+    expect(
+      screen.getByRole("button", { name: /Rotación activa/i }),
+    ).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Ajustes" }));
+    expect(
+      screen.getByRole("dialog", { name: "Ajustes de diferencias de trazada" }),
+    ).toBeInTheDocument();
     expect(screen.getByTestId("theoretical-best-strip")).toHaveTextContent("1:46.510");
     expect(screen.getByText("Subviraje 48%")).toBeInTheDocument();
     expect(screen.getByText("114 m")).toBeInTheDocument();
@@ -510,6 +530,189 @@ describe("Análisis y Trazadas UI", () => {
       );
       expect(invokeMock).toHaveBeenCalledWith("set_active_reference_lap", {
         referenceId: "ref-fda-1",
+      });
+    });
+  });
+
+  it("renders Car+Track historical benchmarks, filters Practice/Race sessions, pins Setup Base, and inspects .ini mechanical diffs", async () => {
+    const mockGroup: CarTrackGroupSummary = {
+      car_model: "ks_ferrari_488_gt3",
+      track_name: "monza",
+      track_config: "",
+      total_sessions: 3,
+      practice_qualy_sessions: 2,
+      race_sessions: 1,
+      valid_lap_count: 8,
+      best_lap_id: 101,
+      best_lap_ms: 106420,
+      best_lap_setup_name: "FDA Qualy LowWing",
+      best_practice_lap_ms: 106420,
+      best_race_lap_ms: 106820,
+      theoretical_best_ms: 106110,
+      driving_potential_ms: 310,
+      distinct_setup_count: 2,
+      last_driven_at_ms: 1700000500000,
+    };
+
+    const mockOverview: CarTrackOverview = {
+      summary: mockGroup,
+      pinned_base_chassis_hash: "chassis_base_1",
+      active_detected_setup: {
+        name: "FDA Qualy LowWing",
+        path: "C:\\Users\\pilot\\Documents\\Assetto Corsa\\setups\\ks_ferrari_488_gt3\\monza\\qualy.ini",
+        sha256_hash: "raw_qualy",
+        scope: "TRACK",
+        chassis_hash: "chassis_qualy_2",
+        trim_hash: "trim_qualy_2",
+        parameter_count: 42,
+      },
+      sessions: [
+        {
+          ...mockSession,
+          setup_name: "FDA Race Base",
+          setup_chassis_hash: "chassis_base_1",
+          setup_source: "AUTO_CSP_LAST",
+        },
+      ],
+      setup_leaderboard: [
+        {
+          chassis_hash: "chassis_base_1",
+          trim_hash: "trim_base_1",
+          setup_name: "FDA Race Base",
+          source_kind: "AUTO_CSP_LAST",
+          is_pinned_base: true,
+          valid_lap_count: 5,
+          best_lap_id: 102,
+          best_lap_ms: 106820,
+          top5_avg_lap_ms: 107010,
+          theoretical_best_ms: 106650,
+          avg_fuel_per_lap_liters: 3.18,
+          avg_road_temp_c: 29,
+          primary_compound: "Soft",
+          delta_vs_reference_setup_ms: 0,
+          pace_delta_vs_reference_ms: 0,
+        },
+        {
+          chassis_hash: "chassis_qualy_2",
+          trim_hash: "trim_qualy_2",
+          setup_name: "FDA Qualy LowWing",
+          source_kind: "AUTO_TRACK_FILE",
+          is_pinned_base: false,
+          valid_lap_count: 3,
+          best_lap_id: 101,
+          best_lap_ms: 106420,
+          top5_avg_lap_ms: 106550,
+          theoretical_best_ms: 106110,
+          avg_fuel_per_lap_liters: 3.09,
+          avg_road_temp_c: 28,
+          primary_compound: "Soft",
+          delta_vs_reference_setup_ms: -400,
+          pace_delta_vs_reference_ms: -460,
+        },
+      ],
+    };
+
+    const mockDiff: SetupDiffReport = {
+      status: "DIFFERENT_SETUP",
+      headline: "Setups mecánicamente distintos (2 cambios chasis/aero, 1 ajustes trim)",
+      left_name: "FDA Race Base",
+      right_name: "FDA Qualy LowWing",
+      chassis_changes_count: 2,
+      trim_changes_count: 1,
+      diffs: [
+        {
+          key: "WING_2",
+          label: "Alerón Trasero",
+          category: "Aerodinámica",
+          is_chassis_change: true,
+          left_value: "4",
+          right_value: "2",
+        },
+        {
+          key: "PRESSURE_LF",
+          label: "Presión Fría DI",
+          category: "Presiones",
+          is_chassis_change: false,
+          left_value: "26",
+          right_value: "27",
+        },
+      ],
+    };
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case "list_car_track_groups":
+          return [mockGroup];
+        case "get_car_track_overview":
+          return mockOverview;
+        case "list_sessions":
+          return [mockSession];
+        case "list_reference_laps":
+          return mockReferences;
+        case "list_session_laps":
+          return mockLaps;
+        case "list_ac_setups":
+          return mockSetups;
+        case "compare_laps":
+          return mockComparison;
+        case "compare_setups_diff":
+          return mockDiff;
+        case "pin_car_track_base_setup":
+          return null;
+        default:
+          return null;
+      }
+    });
+
+    render(<AnalysisWorkspace />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("car-track-benchmark-bar")).toBeInTheDocument();
+      expect(screen.getByTestId("benchmark-pb-time")).toHaveTextContent("1:46.420");
+      expect(screen.getByTestId("benchmark-theoretical-time")).toHaveTextContent("1:46.110");
+    });
+
+    // Filter sessions by Carrera -> triggers get_car_track_overview with sessionKindFilter: "RACE"
+    fireEvent.click(screen.getByRole("button", { name: "Carrera" }));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith(
+        "get_car_track_overview",
+        expect.objectContaining({
+          carModel: "ks_ferrari_488_gt3",
+          trackName: "monza",
+          sessionKindFilter: "RACE",
+        }),
+      );
+    });
+
+    // Open Setup Value & Validation panel
+    fireEvent.click(screen.getByTestId("toggle-setup-value-btn"));
+    expect(screen.getByTestId("setup-value-panel")).toBeInTheDocument();
+    expect(screen.getByText("-0.400 s")).toBeInTheDocument();
+    expect(screen.getByText("Base FDA")).toBeInTheDocument();
+
+    // Inspect .ini mechanical diff between Base and Qualy setup
+    fireEvent.click(screen.getByRole("button", { name: /Diff \.ini/i }));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("compare_setups_diff", {
+        carModel: "ks_ferrari_488_gt3",
+        trackName: "monza",
+        leftChassisHash: "chassis_base_1",
+        rightChassisHash: "chassis_qualy_2",
+      });
+      expect(screen.getByTestId("setup-diff-inspector")).toBeInTheDocument();
+      expect(screen.getByText("Alerón Trasero")).toBeInTheDocument();
+      expect(screen.getByText("Presión Fría DI")).toBeInTheDocument();
+    });
+
+    // Pin Qualy setup as new Base FDA
+    fireEvent.click(screen.getByRole("button", { name: "Fijar Base" }));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("pin_car_track_base_setup", {
+        carModel: "ks_ferrari_488_gt3",
+        trackName: "monza",
+        trackConfig: "",
+        chassisHash: "chassis_qualy_2",
       });
     });
   });

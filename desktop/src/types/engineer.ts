@@ -1,7 +1,7 @@
-export type ConnectionState = "DISCONNECTED" | "CONNECTED" | "REPLAY";
-export type SourceMode = "LIVE" | "REPLAY";
+export type ConnectionState = "DISCONNECTED" | "CONNECTED";
+export type SourceMode = "LIVE";
 export type DataQuality = "LIVE" | "DERIVED" | "MANUAL_PROFILE" | "UNAVAILABLE";
-export type SimulatorSource = "assetto_corsa" | "replay";
+export type SimulatorSource = "assetto_corsa";
 export type PitStopStatus =
   | "IDLE"
   | "DRAFT"
@@ -117,6 +117,174 @@ export interface StrategyOption {
   fuel_to_add_per_stop_liters: number[];
   total_fuel_needed_liters: number;
   rationale: string;
+  plan_id?: string | null;
+  compounds_sequence?: string[];
+  estimated_total_time_ms?: number | null;
+  delta_vs_best_ms?: number | null;
+  starting_fuel_liters?: number | null;
+}
+
+export type RaceLengthMode = "LAPS" | "TIMED_MINUTES";
+
+export interface ManualCompoundOverride {
+  compound: string;
+  base_lap_time_ms?: number | null;
+  pace_deg_ms_per_lap?: number | null;
+  wear_pct_per_lap?: number | null;
+  fuel_burn_l_per_lap?: number | null;
+}
+
+export interface RaceRulesConfig {
+  preset_id?: string | null;
+  preset_name: string;
+  mode: RaceLengthMode;
+  total_laps: number;
+  duration_minutes: number;
+  has_extra_lap: boolean;
+  leader_pace_offset_s: number;
+  mandatory_pit_stop: boolean;
+  pit_window_start?: number | null;
+  pit_window_end?: number | null;
+  min_distinct_compounds: number;
+  pit_transit_loss_override_s?: number | null;
+  refuel_rate_l_per_s: number;
+  tyre_change_time_s: number;
+  simultaneous_fuel_and_tyres: boolean;
+  fuel_weight_penalty_s_per_kg_lap: number;
+  min_safe_tyre_life_pct: number;
+  safety_margin_laps: number;
+  max_fuel_override_liters?: number | null;
+  manual_compound_overrides: ManualCompoundOverride[];
+}
+
+export interface RaceRulesPresetRecord {
+  id: string;
+  name: string;
+  is_builtin: boolean;
+  car_model: string;
+  track_name: string;
+  track_config: string;
+  rules: RaceRulesConfig;
+  updated_at_ms: number;
+}
+
+export interface TrackPitProfile {
+  track_name: string;
+  track_config: string;
+  measured_transit_loss_s: number | null;
+  sample_count: number;
+  manual_transit_loss_s: number | null;
+  effective_transit_loss_s: number;
+  quality: DataQuality;
+}
+
+export interface CompoundStintProfile {
+  compound: string;
+  quality: DataQuality;
+  sample_laps: number;
+  live_sample_laps: number;
+  base_lap_time_ms: number | null;
+  pace_deg_ms_per_lap: number | null;
+  wear_pct_per_lap: number | null;
+  limiting_wheel: string | null;
+  fuel_burn_l_per_lap: number | null;
+  estimated_max_stint_laps: number | null;
+  cliff_lap: number | null;
+  notes: string;
+}
+
+export interface StintPlan {
+  stint_index: number;
+  compound: string;
+  start_lap: number;
+  end_lap: number;
+  laps: number;
+  fuel_start_liters: number;
+  fuel_end_liters: number;
+  projected_end_wear_pct: number | null;
+  projected_stint_time_ms: number;
+}
+
+export interface ProjectedLapPoint {
+  lap: number;
+  compound: string;
+  projected_lap_ms: number;
+  projected_wear_pct: number | null;
+  is_pit_lap: boolean;
+}
+
+export interface OptimizedStrategyPlan {
+  id: string;
+  label: string;
+  stops: number;
+  compounds_sequence: string[];
+  is_feasible: boolean;
+  is_recommended: boolean;
+  is_pinned: boolean;
+  estimated_total_time_ms: number | null;
+  delta_vs_best_ms: number | null;
+  starting_fuel_liters: number;
+  total_fuel_needed_liters: number;
+  pit_laps: number[];
+  fuel_to_add_per_stop_liters: number[];
+  pit_time_loss_total_s: number;
+  stints: StintPlan[];
+  lap_projections: ProjectedLapPoint[];
+  warnings: string[];
+  rationale: string;
+}
+
+export interface FuelSaveTarget {
+  is_viable: boolean;
+  stops_saved: number;
+  deficit_liters: number;
+  current_burn_per_lap_liters: number;
+  target_burn_per_lap_liters: number;
+  save_per_lap_liters: number;
+  laps_to_save: number;
+  estimated_time_saved_s: number;
+  summary: string;
+}
+
+export interface TacticalLiveAdvice {
+  active_plan_id: string | null;
+  active_plan_label: string | null;
+  limiting_wheel: string | null;
+  limiting_wheel_life_pct: number | null;
+  estimated_tyre_laps_left: number | null;
+  wear_drift_pct: number | null;
+  wear_drift_warning: string | null;
+  undercut_gain_s: number | null;
+  pit_recommendation_reason: string | null;
+  fuel_save: FuelSaveTarget | null;
+  next_stop_compound: string | null;
+  next_stop_fuel_liters: number | null;
+  next_stop_lap: number | null;
+}
+
+export interface SimulateStrategyRequest {
+  car_model: string;
+  track_name: string;
+  track_config: string;
+  use_live_state: boolean;
+  rules: RaceRulesConfig;
+}
+
+export interface StrategyWorkspacePayload {
+  car_model: string;
+  track_name: string;
+  track_config: string;
+  is_live_session_matching: boolean;
+  estimated_total_race_laps: number;
+  max_fuel_liters: number;
+  rules: RaceRulesConfig;
+  presets: RaceRulesPresetRecord[];
+  pit_profile: TrackPitProfile;
+  compound_profiles: CompoundStintProfile[];
+  plans: OptimizedStrategyPlan[];
+  pinned_plan_id: string | null;
+  tactical_advice: TacticalLiveAdvice | null;
+  status_note: string;
 }
 
 export interface FuelStrategySnapshot {
@@ -134,6 +302,10 @@ export interface FuelStrategySnapshot {
   pit_window_end: number | null;
   strategy_options: StrategyOption[];
   fuel_metrics: FuelMetrics;
+  optimized_plans?: OptimizedStrategyPlan[];
+  tactical_advice?: TacticalLiveAdvice | null;
+  compound_profiles?: CompoundStintProfile[];
+  pit_transit_loss_s?: number | null;
 }
 
 export interface ControllerButtonBinding {
@@ -187,6 +359,8 @@ export interface VoiceStatus {
   ptt_controller_label?: string | null;
   input_level_pct?: number;
   active_input_device?: string | null;
+  radio_silence_label?: string | null;
+  llm_active?: boolean;
   last_error: string | null;
 }
 
@@ -219,13 +393,17 @@ export interface EngineerStateSnapshot {
 export type HandlingBalance = "NEUTRAL" | "UNDERSTEER" | "OVERSTEER";
 export type SetupCompatibility =
   | "EXACT_SETUP_MATCH"
+  | "SAME_CHASSIS_TRIM_MODIFIED"
   | "SAME_CAR_TRACK_SETUP_UNVERIFIED"
   | "DIFFERENT_SETUP"
   | "CAR_OR_TRACK_MISMATCH";
 
+export type SessionKindFilter = "ALL" | "PRACTICE" | "RACE";
+
 export interface SessionRecord {
   id: number;
   started_at_ms: number;
+  ended_at_ms?: number | null;
   simulator_name: string;
   source_mode: string;
   car_model: string;
@@ -233,7 +411,12 @@ export interface SessionRecord {
   track_config: string;
   session_type: string;
   lap_count: number;
+  valid_lap_count?: number;
   best_lap_ms: number | null;
+  road_temp_c?: number | null;
+  setup_name?: string | null;
+  setup_chassis_hash?: string | null;
+  setup_source?: string | null;
 }
 
 export interface StoredLapRecord {
@@ -251,6 +434,11 @@ export interface StoredLapRecord {
   car_model: string;
   track_name: string;
   track_config: string;
+  session_type?: string;
+  road_temp_c?: number | null;
+  setup_name?: string | null;
+  setup_chassis_hash?: string | null;
+  setup_trim_hash?: string | null;
 }
 
 export interface ReferenceLapRecord {
@@ -265,6 +453,7 @@ export interface ReferenceLapRecord {
   surface_grip: number | null;
   setup_name: string;
   setup_hash: string | null;
+  setup_trim_hash?: string | null;
   track_length_m: number;
   imported_at_ms: number;
 }
@@ -396,6 +585,75 @@ export interface AcSetupFileInfo {
   name: string;
   path: string;
   sha256_hash: string;
+  scope?: string;
+  chassis_hash?: string;
+  trim_hash?: string;
+  parameter_count?: number;
+  modified_at_ms?: number;
+}
+
+export interface SetupParameterDiff {
+  key: string;
+  label: string;
+  category: string;
+  is_chassis_change: boolean;
+  left_value: string;
+  right_value: string;
+}
+
+export interface SetupDiffReport {
+  status: SetupCompatibility;
+  headline: string;
+  left_name: string;
+  right_name: string;
+  chassis_changes_count: number;
+  trim_changes_count: number;
+  diffs: SetupParameterDiff[];
+}
+
+export interface CarTrackGroupSummary {
+  car_model: string;
+  track_name: string;
+  track_config: string;
+  total_sessions: number;
+  practice_qualy_sessions: number;
+  race_sessions: number;
+  valid_lap_count: number;
+  best_lap_id: number | null;
+  best_lap_ms: number | null;
+  best_lap_setup_name: string | null;
+  best_practice_lap_ms: number | null;
+  best_race_lap_ms: number | null;
+  theoretical_best_ms: number | null;
+  driving_potential_ms: number | null;
+  distinct_setup_count: number;
+  last_driven_at_ms: number;
+}
+
+export interface SetupPerformanceEntry {
+  chassis_hash: string;
+  trim_hash: string;
+  setup_name: string;
+  source_kind: string;
+  is_pinned_base: boolean;
+  valid_lap_count: number;
+  best_lap_id: number;
+  best_lap_ms: number;
+  top5_avg_lap_ms: number | null;
+  theoretical_best_ms: number | null;
+  avg_fuel_per_lap_liters: number | null;
+  avg_road_temp_c: number | null;
+  primary_compound: string;
+  delta_vs_reference_setup_ms: number;
+  pace_delta_vs_reference_ms: number | null;
+}
+
+export interface CarTrackOverview {
+  summary: CarTrackGroupSummary;
+  pinned_base_chassis_hash: string | null;
+  active_detected_setup: AcSetupFileInfo | null;
+  sessions: SessionRecord[];
+  setup_leaderboard: SetupPerformanceEntry[];
 }
 
 export interface AppSettings {
@@ -414,6 +672,31 @@ export interface AppSettings {
   tts_muted: boolean;
   piper_model_path: string;
   radio_brevity: "race_concise" | "detailed";
+  llm_enabled?: boolean;
+  llm_model_path?: string;
+  llm_server_path?: string;
+  llm_max_tokens?: number;
+  llm_timeout_ms?: number;
+}
+
+export interface LocalLlmStatus {
+  enabled: boolean;
+  server_warm: boolean;
+  assets_ready: boolean;
+  server_exe_path: string | null;
+  model_path: string | null;
+  model_label: string;
+  expected_models_dir: string;
+  last_latency_ms: number | null;
+  last_error: string | null;
+}
+
+export interface DialogueCatalogStatus {
+  file_path: string;
+  loaded_keys: number;
+  variant_count: number;
+  using_fallback: boolean;
+  warning?: string | null;
 }
 
 export type DiagnosticLevel = "INFO" | "WARN" | "ERROR";
@@ -485,6 +768,13 @@ export interface SystemDiagnosticsSnapshot {
   tts_backend: string;
   selected_input_device?: string | null;
   active_input_device?: string | null;
+  llm_enabled?: boolean;
+  llm_server_warm?: boolean;
+  llm_model_resolved?: string;
+  llm_last_latency_ms?: number | null;
+  llm_last_error?: string | null;
+  dialogue_catalog_path?: string;
+  dialogue_catalog_variants?: number;
   last_voice_capture?: VoiceCaptureDiagnostic | null;
   events: DiagnosticEvent[];
 }

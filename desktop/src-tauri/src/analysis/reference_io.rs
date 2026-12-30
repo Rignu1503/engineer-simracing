@@ -1,7 +1,5 @@
 //! Portable .fdalap export/import, local AC1 setup .ini discovery, SHA-256 hashing & compatibility check.
 
-use std::fs;
-
 use crate::core::errors::DomainError;
 use crate::core::models::{
     AcSetupFileInfo, CompatibilityReport, FdaLapFile, SetupCompatibility,
@@ -124,6 +122,7 @@ pub struct TargetLapCompatibility<'a> {
     pub track_config: &'a str,
     pub compound: &'a str,
     pub setup_hash: Option<&'a str>,
+    pub setup_trim_hash: Option<&'a str>,
     pub road_temp_c: Option<f32>,
 }
 
@@ -134,6 +133,7 @@ pub struct ReferenceLapCompatibility<'a> {
     pub compound: &'a str,
     pub setup_name: &'a str,
     pub setup_hash: Option<&'a str>,
+    pub setup_trim_hash: Option<&'a str>,
     pub road_temp_c: Option<f32>,
 }
 
@@ -181,25 +181,46 @@ pub fn check_compatibility(
     }
 
     match (target.setup_hash, reference.setup_hash) {
-        (Some(th), Some(rh)) if !th.is_empty() && !rh.is_empty() && th == rh => CompatibilityReport {
-            status: SetupCompatibility::ExactSetupMatch,
-            headline: format!("Mismo coche, circuito y setup ({})", reference.setup_name),
-            notices,
-        },
+        (Some(th), Some(rh)) if !th.is_empty() && !rh.is_empty() && th == rh => {
+            let trim_differs = match (target.setup_trim_hash, reference.setup_trim_hash) {
+                (Some(tt), Some(rt)) if !tt.is_empty() && !rt.is_empty() => tt != rt,
+                _ => false,
+            };
+            if trim_differs {
+                notices.push(format!(
+                    "Mismo chasis mecánico que «{}», con ajustes finos de pista (presiones/TC/ABS).",
+                    reference.setup_name
+                ));
+                CompatibilityReport {
+                    status: SetupCompatibility::SameChassisTrimModified,
+                    headline: format!(
+                        "Mismo chasis ({}) · ajuste fino modificado",
+                        reference.setup_name
+                    ),
+                    notices,
+                }
+            } else {
+                CompatibilityReport {
+                    status: SetupCompatibility::ExactSetupMatch,
+                    headline: format!("Mismo coche, circuito y setup ({})", reference.setup_name),
+                    notices,
+                }
+            }
+        }
         (Some(th), Some(rh)) if !th.is_empty() && !rh.is_empty() && th != rh => {
             notices.push(format!(
-                "El archivo de setup activo no coincide con el SHA-256 de la referencia ({}).",
+                "La huella mecánica del setup activo difiere de la referencia ({}).",
                 reference.setup_name
             ));
             CompatibilityReport {
                 status: SetupCompatibility::DifferentSetup,
-                headline: "Mismo coche y circuito · setup distinto".to_string(),
+                headline: "Mismo coche y circuito · setup mecánico distinto".to_string(),
                 notices,
             }
         }
         _ => {
             notices.push(
-                "AC1 no expone el setup activo por Shared Memory; selecciona tu .ini para verificar hash SHA-256."
+                "Selecciona o guarda tu setup .ini en Assetto Corsa para validar la huella mecánica."
                     .to_string(),
             );
             CompatibilityReport {
@@ -212,44 +233,7 @@ pub fn check_compatibility(
 }
 
 pub fn list_ac_setup_files(car_model: &str, track_name: &str) -> Vec<AcSetupFileInfo> {
-    if car_model.trim().is_empty() || track_name.trim().is_empty() {
-        return Vec::new();
-    }
-    let Some(ac_docs) = crate::simulators::assetto_corsa::car_data::resolve_ac_documents_dir() else {
-        return Vec::new();
-    };
-    let setup_dir = ac_docs
-        .join("setups")
-        .join(car_model)
-        .join(track_name);
-    if !setup_dir.is_dir() {
-        return Vec::new();
-    }
-
-    let Ok(entries) = fs::read_dir(setup_dir) else {
-        return Vec::new();
-    };
-    let mut results = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()).map(|s| s.to_lowercase()) != Some("ini".into()) {
-            continue;
-        }
-        if let Ok(bytes) = fs::read(&path) {
-            let name = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("setup")
-                .to_string();
-            results.push(AcSetupFileInfo {
-                name,
-                path: path.to_string_lossy().into_owned(),
-                sha256_hash: sha256_hex(&bytes),
-            });
-        }
-    }
-    results.sort_by(|a, b| a.name.cmp(&b.name));
-    results
+    crate::analysis::setup_validator::discover_ac_setup_files(car_model, track_name)
 }
 
 #[cfg(test)]
@@ -299,6 +283,8 @@ mod tests {
             surface_grip: Some(0.99),
             setup_name: "FDA Fixed v2".into(),
             setup_hash: Some("deadbeef".into()),
+            setup_trim_hash: Some("trim123".into()),
+            setup_parameters: Default::default(),
             track_length_m: 5793.0,
             exported_at_ms: 1,
             trace: samples,
@@ -315,6 +301,7 @@ mod tests {
             compound: &parsed.tyre_compound,
             setup_name: &parsed.setup_name,
             setup_hash: parsed.setup_hash.as_deref(),
+            setup_trim_hash: parsed.setup_trim_hash.as_deref(),
             road_temp_c: parsed.road_temp_c,
         };
 
@@ -325,11 +312,26 @@ mod tests {
                 track_config: "",
                 compound: "Medium",
                 setup_hash: Some("deadbeef"),
+                setup_trim_hash: Some("trim123"),
                 road_temp_c: Some(34.0),
             },
             &reference,
         );
         assert_eq!(exact.status, SetupCompatibility::ExactSetupMatch);
+
+        let trim_mod = check_compatibility(
+            &TargetLapCompatibility {
+                car_model: "ks_ferrari_488_gt3",
+                track_name: "monza",
+                track_config: "",
+                compound: "Medium",
+                setup_hash: Some("deadbeef"),
+                setup_trim_hash: Some("trim_other"),
+                road_temp_c: Some(34.0),
+            },
+            &reference,
+        );
+        assert_eq!(trim_mod.status, SetupCompatibility::SameChassisTrimModified);
 
         let diff_setup = check_compatibility(
             &TargetLapCompatibility {
@@ -338,6 +340,7 @@ mod tests {
                 track_config: "",
                 compound: "Medium",
                 setup_hash: Some("otherhash"),
+                setup_trim_hash: None,
                 road_temp_c: Some(34.0),
             },
             &reference,
@@ -351,6 +354,7 @@ mod tests {
                 track_config: "",
                 compound: "Soft",
                 setup_hash: None,
+                setup_trim_hash: None,
                 road_temp_c: Some(25.0),
             },
             &reference,

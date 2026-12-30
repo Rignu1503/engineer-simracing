@@ -1,4 +1,4 @@
-//! Deterministic multi-stop race strategy comparison planner.
+//! Deterministic multi-stop race strategy comparison planner (baseline fuel-only fallback).
 
 use crate::core::models::StrategyOption;
 
@@ -28,7 +28,8 @@ pub struct PlannerInput {
 }
 
 pub fn build_strategy_options(input: &PlannerInput) -> Vec<StrategyOption> {
-    let total_fuel_needed = (input.remaining_laps + input.safety_margin_laps) * input.burn_per_lap_liters;
+    let total_fuel_needed =
+        (input.remaining_laps + input.safety_margin_laps) * input.burn_per_lap_liters;
     let deficit = (total_fuel_needed - input.fuel_current_liters).max(0.0);
     let safe_tank = input.max_fuel_liters.max(1.0);
 
@@ -53,10 +54,16 @@ pub fn build_strategy_options(input: &PlannerInput) -> Vec<StrategyOption> {
         fuel_to_add_per_stop_liters: Vec::new(),
         total_fuel_needed_liters: round_1(total_fuel_needed),
         rationale: zero_rationale,
+        plan_id: Some("fuel_0stop".to_string()),
+        compounds_sequence: Vec::new(),
+        estimated_total_time_ms: None,
+        delta_vs_best_ms: None,
+        starting_fuel_liters: None,
     }];
 
     // 1 stop
-    let safe_laps_now = ((input.fuel_current_liters / input.burn_per_lap_liters) - input.safety_margin_laps)
+    let safe_laps_now = ((input.fuel_current_liters / input.burn_per_lap_liters)
+        - input.safety_margin_laps)
         .max(0.0);
     let mut one_stop_lap = input.current_lap + (safe_laps_now.floor() as i32).max(1);
     if let (Some(ws), Some(we)) = (input.pit_window_start, input.pit_window_end) {
@@ -68,7 +75,8 @@ pub fn build_strategy_options(input: &PlannerInput) -> Vec<StrategyOption> {
     one_stop_lap = one_stop_lap.min(max_pit_lap);
 
     let laps_to_pit = (one_stop_lap - input.current_lap).max(0) as f32;
-    let fuel_at_pit = (input.fuel_current_liters - laps_to_pit * input.burn_per_lap_liters).max(0.0);
+    let fuel_at_pit =
+        (input.fuel_current_liters - laps_to_pit * input.burn_per_lap_liters).max(0.0);
     let one_stop_feasible = (fuel_at_pit + deficit) <= safe_tank + 0.01 && safe_laps_now >= 0.5;
     let one_stop_add = round_1(deficit);
     let one_stop_rationale = if one_stop_feasible {
@@ -87,6 +95,11 @@ pub fn build_strategy_options(input: &PlannerInput) -> Vec<StrategyOption> {
         fuel_to_add_per_stop_liters: vec![one_stop_add],
         total_fuel_needed_liters: round_1(total_fuel_needed),
         rationale: one_stop_rationale,
+        plan_id: Some("fuel_1stop".to_string()),
+        compounds_sequence: Vec::new(),
+        estimated_total_time_ms: None,
+        delta_vs_best_ms: None,
+        starting_fuel_liters: None,
     });
 
     // 2 stops
@@ -113,6 +126,11 @@ pub fn build_strategy_options(input: &PlannerInput) -> Vec<StrategyOption> {
             fuel_to_add_per_stop_liters: vec![per_stop, per_stop],
             total_fuel_needed_liters: round_1(total_fuel_needed),
             rationale: two_rationale,
+            plan_id: Some("fuel_2stop".to_string()),
+            compounds_sequence: Vec::new(),
+            estimated_total_time_ms: None,
+            delta_vs_best_ms: None,
+            starting_fuel_liters: None,
         });
     }
 

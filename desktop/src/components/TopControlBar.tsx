@@ -1,10 +1,8 @@
-import { Mic, MicOff, RefreshCw, RotateCcw, Settings } from "lucide-react";
-import { useState } from "react";
+import { Mic, MicOff, Settings } from "lucide-react";
 import { engineerApi } from "../services/api";
 import {
   useConnectionState,
   useEngineerStore,
-  useSimulatorSource,
   useTopBarSessionMeta,
   useVoice,
 } from "../state/useEngineerStore";
@@ -12,28 +10,10 @@ import { formatSessionLabel, formatTrackName } from "../utils/formatters";
 
 export function TopControlBar() {
   const connectionState = useConnectionState();
-  const simulatorSource = useSimulatorSource();
   const sessionMeta = useTopBarSessionMeta();
   const voice = useVoice();
   const setSettingsOpen = useEngineerStore((s) => s.setSettingsOpen);
   const setLastError = useEngineerStore((s) => s.setLastError);
-  const applySnapshot = useEngineerStore((s) => s.applySnapshot);
-
-  const [isSwitching, setIsSwitching] = useState(false);
-
-  const handleToggleSource = async () => {
-    setIsSwitching(true);
-    setLastError(null);
-    try {
-      const next = simulatorSource === "replay" ? "assetto_corsa" : "replay";
-      const snap = await engineerApi.switchSource(next, next === "replay");
-      applySnapshot(snap);
-    } catch (err) {
-      setLastError(err instanceof Error ? err.message : "No se pudo cambiar la fuente.");
-    } finally {
-      setIsSwitching(false);
-    }
-  };
 
   const handlePttDown = async () => {
     setLastError(null);
@@ -59,17 +39,11 @@ export function TopControlBar() {
           dot: "bg-[#10b981]",
           label: "AC1 LIVE",
         }
-      : connectionState === "REPLAY"
-        ? {
-            cls: "border-[#f59e0b]/30 bg-[#f59e0b]/10 text-[#f59e0b]",
-            dot: "bg-[#f59e0b]",
-            label: "REPLAY",
-          }
-        : {
-            cls: "border-[rgb(255_255_255/12%)] bg-[#1f1f1f] text-[#a8a8a8]",
-            dot: "bg-[#e10600]",
-            label: "SIN CONEXIÓN",
-          };
+      : {
+          cls: "border-[rgb(255_255_255/12%)] bg-[#1f1f1f] text-[#a8a8a8]",
+          dot: "bg-[#e10600]",
+          label: "SIN CONEXIÓN",
+        };
 
   const isListening = Boolean(voice?.is_listening);
   const canUseStt = Boolean(voice?.stt_available);
@@ -157,31 +131,12 @@ export function TopControlBar() {
             ) : null}
           </>
         ) : (
-          <span className="text-[#949494]">Esperando sesión en pista o Modo Replay</span>
+          <span className="text-[#949494]">Esperando sesión activa en Assetto Corsa</span>
         )}
       </div>
 
-      {/* Right: Unified Controls */}
+      {/* Right: Unified Radio + Settings Controls */}
       <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-        <button
-          type="button"
-          onClick={() => void handleToggleSource()}
-          disabled={isSwitching}
-          aria-pressed={simulatorSource === "replay"}
-          className="btn-base btn-secondary min-h-9 px-3 text-xs"
-          title="Alternar entre Assetto Corsa real y modo Replay de pruebas"
-        >
-          {isSwitching ? (
-            <RefreshCw className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} />
-          ) : (
-            <RotateCcw
-              className={`h-3.5 w-3.5 ${simulatorSource === "replay" ? "text-[#f59e0b]" : "text-[#a8a8a8]"}`}
-              strokeWidth={1.5}
-            />
-          )}
-          <span>{simulatorSource === "replay" ? "Volver a AC1" : "Modo Replay"}</span>
-        </button>
-
         <button
           type="button"
           onMouseDown={canUseStt ? () => void handlePttDown() : undefined}

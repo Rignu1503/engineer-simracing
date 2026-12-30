@@ -1,20 +1,23 @@
 //! Canonical, simulator-independent domain models serialized to the FDA desktop UI.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+
+pub use crate::core::benchmark_models::*;
+pub use crate::strategy::models::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ConnectionState {
     Disconnected,
     Connected,
-    Replay,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SourceMode {
     Live,
-    Replay,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,7 +272,7 @@ pub struct TelemetryFrame {
     pub track_length_m: f32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LapSummary {
     pub lap_number: i32,
     pub lap_time_ms: i32,
@@ -282,6 +285,16 @@ pub struct LapSummary {
     pub is_out_lap: bool,
     pub tyre_compound: String,
     pub avg_wear_pct: Option<f32>,
+    #[serde(default)]
+    pub min_wear_pct: Option<f32>,
+    #[serde(default)]
+    pub limiting_wheel: Option<String>,
+    #[serde(default)]
+    pub wear_delta_pct: Option<f32>,
+    #[serde(default)]
+    pub stint_lap_index: i32,
+    #[serde(default)]
+    pub had_yellow_flag: bool,
     pub recorded_at_ms: i64,
 }
 
@@ -344,6 +357,16 @@ pub struct StrategyOption {
     pub fuel_to_add_per_stop_liters: Vec<f32>,
     pub total_fuel_needed_liters: f32,
     pub rationale: String,
+    #[serde(default)]
+    pub plan_id: Option<String>,
+    #[serde(default)]
+    pub compounds_sequence: Vec<String>,
+    #[serde(default)]
+    pub estimated_total_time_ms: Option<i64>,
+    #[serde(default)]
+    pub delta_vs_best_ms: Option<i64>,
+    #[serde(default)]
+    pub starting_fuel_liters: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -362,6 +385,14 @@ pub struct FuelStrategySnapshot {
     pub pit_window_end: Option<i32>,
     pub strategy_options: Vec<StrategyOption>,
     pub fuel_metrics: FuelMetrics,
+    #[serde(default)]
+    pub optimized_plans: Vec<OptimizedStrategyPlan>,
+    #[serde(default)]
+    pub tactical_advice: Option<TacticalLiveAdvice>,
+    #[serde(default)]
+    pub compound_profiles: Vec<CompoundStintProfile>,
+    #[serde(default)]
+    pub pit_transit_loss_s: Option<f32>,
 }
 
 impl Default for FuelStrategySnapshot {
@@ -381,6 +412,10 @@ impl Default for FuelStrategySnapshot {
             pit_window_end: None,
             strategy_options: Vec::new(),
             fuel_metrics: FuelMetrics::default(),
+            optimized_plans: Vec::new(),
+            tactical_advice: None,
+            compound_profiles: Vec::new(),
+            pit_transit_loss_s: None,
         }
     }
 }
@@ -534,7 +569,7 @@ pub struct RadioMessage {
     pub origin: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VoiceStatus {
     pub stt_available: bool,
     pub stt_backend: String,
@@ -551,6 +586,10 @@ pub struct VoiceStatus {
     pub input_level_pct: u8,
     #[serde(default)]
     pub active_input_device: Option<String>,
+    #[serde(default)]
+    pub radio_silence_label: Option<String>,
+    #[serde(default)]
+    pub llm_active: bool,
     pub last_error: Option<String>,
 }
 
@@ -615,6 +654,8 @@ pub struct TraceSample {
 pub struct SessionRecord {
     pub id: i64,
     pub started_at_ms: i64,
+    #[serde(default)]
+    pub ended_at_ms: Option<i64>,
     pub simulator_name: String,
     pub source_mode: String,
     pub car_model: String,
@@ -622,7 +663,17 @@ pub struct SessionRecord {
     pub track_config: String,
     pub session_type: String,
     pub lap_count: usize,
+    #[serde(default)]
+    pub valid_lap_count: usize,
     pub best_lap_ms: Option<i32>,
+    #[serde(default)]
+    pub road_temp_c: Option<f32>,
+    #[serde(default)]
+    pub setup_name: Option<String>,
+    #[serde(default)]
+    pub setup_chassis_hash: Option<String>,
+    #[serde(default)]
+    pub setup_source: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -641,6 +692,16 @@ pub struct StoredLapRecord {
     pub car_model: String,
     pub track_name: String,
     pub track_config: String,
+    #[serde(default)]
+    pub session_type: String,
+    #[serde(default)]
+    pub road_temp_c: Option<f32>,
+    #[serde(default)]
+    pub setup_name: Option<String>,
+    #[serde(default)]
+    pub setup_chassis_hash: Option<String>,
+    #[serde(default)]
+    pub setup_trim_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -656,6 +717,8 @@ pub struct ReferenceLapRecord {
     pub surface_grip: Option<f32>,
     pub setup_name: String,
     pub setup_hash: Option<String>,
+    #[serde(default)]
+    pub setup_trim_hash: Option<String>,
     pub track_length_m: f32,
     pub imported_at_ms: i64,
 }
@@ -664,6 +727,7 @@ pub struct ReferenceLapRecord {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SetupCompatibility {
     ExactSetupMatch,
+    SameChassisTrimModified,
     SameCarTrackSetupUnverified,
     DifferentSetup,
     CarOrTrackMismatch,
@@ -827,6 +891,16 @@ pub struct AcSetupFileInfo {
     pub name: String,
     pub path: String,
     pub sha256_hash: String,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub chassis_hash: String,
+    #[serde(default)]
+    pub trim_hash: String,
+    #[serde(default)]
+    pub parameter_count: usize,
+    #[serde(default)]
+    pub modified_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -842,6 +916,10 @@ pub struct FdaLapFile {
     pub surface_grip: Option<f32>,
     pub setup_name: String,
     pub setup_hash: Option<String>,
+    #[serde(default)]
+    pub setup_trim_hash: Option<String>,
+    #[serde(default)]
+    pub setup_parameters: BTreeMap<String, String>,
     pub track_length_m: f32,
     pub exported_at_ms: i64,
     pub trace: Vec<TraceSample>,
@@ -879,6 +957,16 @@ pub struct AppSettings {
     pub piper_model_path: String,
     #[serde(default = "default_radio_brevity")]
     pub radio_brevity: String,
+    #[serde(default)]
+    pub llm_enabled: bool,
+    #[serde(default)]
+    pub llm_model_path: String,
+    #[serde(default)]
+    pub llm_server_path: String,
+    #[serde(default = "default_llm_max_tokens")]
+    pub llm_max_tokens: u16,
+    #[serde(default = "default_llm_timeout_ms")]
+    pub llm_timeout_ms: u64,
 }
 
 pub const CURRENT_CONFIG_VERSION: u32 = 2;
@@ -907,6 +995,12 @@ fn default_tts_backend() -> String {
 fn default_radio_brevity() -> String {
     "race_concise".to_string()
 }
+fn default_llm_max_tokens() -> u16 {
+    96
+}
+fn default_llm_timeout_ms() -> u64 {
+    2500
+}
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -926,6 +1020,11 @@ impl Default for AppSettings {
             tts_muted: false,
             piper_model_path: String::new(),
             radio_brevity: default_radio_brevity(),
+            llm_enabled: false,
+            llm_model_path: String::new(),
+            llm_server_path: String::new(),
+            llm_max_tokens: default_llm_max_tokens(),
+            llm_timeout_ms: default_llm_timeout_ms(),
         }
     }
 }

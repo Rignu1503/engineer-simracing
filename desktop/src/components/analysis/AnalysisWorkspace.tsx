@@ -1,8 +1,13 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import type { ComparisonRefKind } from "../../types/engineer";
 import { AnalysisControlHeader } from "./AnalysisControlHeader";
+import { CarTrackBenchmarkBar } from "./CarTrackBenchmarkBar";
+import { GhostCars3DViewer } from "./GhostCars3DViewer";
 import { LivePedalInputWidget } from "./LivePedalInputWidget";
+import { RacingLineDiffChart } from "./RacingLineDiffChart";
+import { SetupValueComparisonPanel } from "./SetupValueComparisonPanel";
 import { SyncedTelemetryCharts } from "./SyncedTelemetryCharts";
+import { TimeDeltaDiffChart } from "./TimeDeltaDiffChart";
 import { TimeLossCornersPanel } from "./TimeLossCornersPanel";
 import { Track3DViewer } from "./Track3DViewer";
 import { TrackLineMap } from "./TrackLineMap";
@@ -10,7 +15,24 @@ import { useAnalysisSessionData } from "./useAnalysisSessionData";
 
 export function AnalysisWorkspace() {
   const {
+    carTrackGroups,
+    selectedCarTrackKey,
+    setSelectedCarTrackKey,
+    sessionKindFilter,
+    setSessionKindFilter,
+    carTrackOverview,
+    isSetupPanelOpen,
+    toggleSetupPanel,
+    setupDiffReport,
+    isDiffLoading,
+    loadBenchmarkBestLap,
+    pinBaseSetup,
+    assignSetupToSelectedSession,
+    compareSetupOnTrack,
+    inspectSetupDiff,
+    clearSetupDiff,
     sessions,
+    selectedSession,
     selectedSessionId,
     setSelectedSessionId,
     traceLaps,
@@ -60,12 +82,60 @@ export function AnalysisWorkspace() {
     [setRefMode, setSelectedRefLapId, setSelectedExternalId],
   );
 
+  const handleCompareTheoretical = useCallback(() => {
+    setRefMode("theoretical");
+  }, [setRefMode]);
+
   const handleClearIsolatedSegment = useCallback(() => {
     selectSegment(null);
   }, [selectSegment]);
 
+  const pinnedBaseSetupName = useMemo(() => {
+    if (!carTrackOverview?.pinned_base_chassis_hash) return null;
+    return (
+      carTrackOverview.setup_leaderboard.find(
+        (e) => e.chassis_hash === carTrackOverview.pinned_base_chassis_hash,
+      )?.setup_name ?? null
+    );
+  }, [carTrackOverview]);
+
   return (
     <div className="flex flex-1 flex-col gap-3">
+      <CarTrackBenchmarkBar
+        groups={carTrackGroups}
+        selectedGroupKey={selectedCarTrackKey}
+        onSelectGroupKey={setSelectedCarTrackKey}
+        sessionKindFilter={sessionKindFilter}
+        onChangeSessionKindFilter={setSessionKindFilter}
+        activeSummary={carTrackOverview?.summary ?? null}
+        activeDetectedSetup={carTrackOverview?.active_detected_setup ?? null}
+        pinnedBaseSetupName={pinnedBaseSetupName}
+        setupLeaderboardCount={carTrackOverview?.setup_leaderboard.length ?? 0}
+        isSetupPanelOpen={isSetupPanelOpen}
+        onToggleSetupPanel={toggleSetupPanel}
+        onLoadBestLap={loadBenchmarkBestLap}
+        onCompareTheoretical={handleCompareTheoretical}
+        canCompareTheoretical={selectedLapId !== null && refMode !== "theoretical"}
+      />
+
+      {isSetupPanelOpen ? (
+        <SetupValueComparisonPanel
+          selectedSession={selectedSession}
+          setupFiles={setupFiles}
+          leaderboard={carTrackOverview?.setup_leaderboard ?? []}
+          pinnedBaseChassisHash={carTrackOverview?.pinned_base_chassis_hash ?? null}
+          diffReport={setupDiffReport}
+          isDiffLoading={isDiffLoading}
+          onPinBaseSetup={(hash) => void pinBaseSetup(hash)}
+          onAssignSessionSetup={(hash, name) =>
+            void assignSetupToSelectedSession(hash, name)
+          }
+          onCompareSetupOnTrack={compareSetupOnTrack}
+          onInspectSetupDiff={(left, right) => void inspectSetupDiff(left, right)}
+          onClearDiff={clearSetupDiff}
+        />
+      ) : null}
+
       <AnalysisControlHeader
         sessions={sessions}
         selectedSessionId={selectedSessionId}
@@ -109,15 +179,15 @@ export function AnalysisWorkspace() {
             Sin trazadas grabadas para analizar todavía
           </h2>
           <p className="mt-2 max-w-md text-xs leading-relaxed text-[#A8A8A8]">
-            Completa al menos 1 vuelta en Assetto Corsa (o activa{" "}
-            <strong className="text-white">Modo Replay</strong> en la barra superior
-            durante ~15 segundos) para grabar automáticamente la trazada cada 5 metros y
-            desbloquear el análisis de segmentos, Mejor Teórico y puntos de frenada 3D.
+            Completa al menos 1 vuelta en Assetto Corsa (Práctica, Clasificación, Hotlap o
+            Carrera) para guardar automáticamente la sesión por auto y circuito, validar el
+            setup activo y desbloquear los récords históricos, Mejor Teórico y puntos de
+            frenada 3D.
           </p>
         </section>
       ) : (
         <div className="grid items-start gap-3.5 lg:grid-cols-[minmax(0,1.42fr)_minmax(420px,1fr)]">
-          {/* Left Main Stage: Spacious 3D Viewer + Telemetry Trace Charts */}
+          {/* Left Main Stage: Primary 3D Viewer + Time Delta (Diff vs Ref) + Dual-Ghost 3D Viewer + Telemetry Channels */}
           <div className="flex min-w-0 flex-col gap-3.5">
             {stageMode !== "2d" ? (
               <Track3DViewer
@@ -125,6 +195,25 @@ export function AnalysisWorkspace() {
                 selectedCorner={selectedCorner}
                 isolatedSegment={isolatedSegment}
                 onClearIsolatedSegment={handleClearIsolatedSegment}
+                cursorDistanceM={cursorDistanceM}
+                onCursorDistanceChange={setCursorDistanceM}
+              />
+            ) : null}
+
+            <TimeDeltaDiffChart
+              bins={comparison.bins}
+              selectedCorner={selectedCorner}
+              isolatedSegment={isolatedSegment}
+              zoomToCorner={zoomToCorner}
+              cursorDistanceM={cursorDistanceM}
+              onCursorDistanceChange={setCursorDistanceM}
+            />
+
+            {stageMode !== "2d" ? (
+              <GhostCars3DViewer
+                comparison={comparison}
+                selectedCorner={selectedCorner}
+                isolatedSegment={isolatedSegment}
                 cursorDistanceM={cursorDistanceM}
                 onCursorDistanceChange={setCursorDistanceM}
               />
@@ -159,7 +248,7 @@ export function AnalysisWorkspace() {
             />
           </div>
 
-          {/* Right Column: TrackTitan 2D Segment Navigator + Live Pedals/Wheel + Corner/Segment Diagnostics */}
+          {/* Right Column: 2D Segment Navigator + Calibrated Racing-Line Differences + Live Pedals/Wheel + Corner Diagnostics */}
           <div className="flex min-w-0 flex-col gap-3.5">
             {stageMode === "both" ? (
               <TrackLineMap
@@ -178,6 +267,15 @@ export function AnalysisWorkspace() {
                 onCursorDistanceChange={setCursorDistanceM}
               />
             ) : null}
+
+            <RacingLineDiffChart
+              bins={comparison.bins}
+              trackRibbon={comparison.track_ribbon}
+              selectedCorner={selectedCorner}
+              isolatedSegment={isolatedSegment}
+              cursorDistanceM={cursorDistanceM}
+              onCursorDistanceChange={setCursorDistanceM}
+            />
 
             <LivePedalInputWidget
               bins={comparison.bins}

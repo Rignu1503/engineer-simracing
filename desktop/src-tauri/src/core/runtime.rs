@@ -8,19 +8,21 @@ use std::thread::JoinHandle;
 
 use tauri::AppHandle;
 
+use crate::ai::conversation_memory::ConversationMemory;
+use crate::ai::dialogue_catalog::{DialogueCatalog, DialogueCatalogStatus};
 use crate::ai::intent_parser::IntentType;
+use crate::ai::llm_daemon::{LocalLlmDaemon, LocalLlmStatus};
 use crate::config::store::{default_app_data_dir, ConfigStore};
 use crate::core::diagnostics::DiagnosticHub;
 use crate::core::errors::DomainError;
 use crate::core::models::{
     AppSettings, CarProfile, ConnectionState, ControllerButtonBinding, DataQuality,
     EngineerStateSnapshot, FuelStrategySnapshot, MessageCategory, PaceAnalysis, PitConfirmResponse,
-    PitExecutionMode, PitStopPlan, PitStopRequest, PitStopStatus, SourceMode, TyreCompoundInfo,
-    VoiceStatus,
+    PitExecutionMode, PitStopPlan, PitStopRequest, PitStopStatus, RaceRulesConfig,
+    TrackPitProfile, TyreCompoundInfo, VoiceStatus,
 };
 use crate::core::shared_state::{
-    build_snapshot_from_guard, emit_snapshot_static, AdapterCommand, PollWake, SharedState,
-    MAX_RADIO_LOG,
+    build_snapshot_from_guard, emit_snapshot_static, PollWake, SharedState, MAX_RADIO_LOG,
 };
 use crate::pitstop::coordinator::PitStopCoordinator;
 use crate::simulators::assetto_corsa::adapter::AssettoCorsaAdapter;
@@ -28,8 +30,7 @@ use crate::simulators::assetto_corsa::car_data::auto_detect_ac_install_dir;
 use crate::simulators::assetto_corsa::pitstop_executor::{
     AcQuickPitsExecutor, AssistedPitStopExecutor, PitExecutionContext,
 };
-use crate::simulators::base::{PitStopExecutor, SimulatorAdapter};
-use crate::simulators::replay::adapter::TelemetryReplayAdapter;
+use crate::simulators::base::SimulatorAdapter;
 use crate::storage::session_store::SessionStore;
 use crate::telemetry::processor::TelemetryProcessor;
 use crate::telemetry::trace_recorder::LapTraceRecorder;
@@ -41,6 +42,8 @@ pub struct EngineerRuntime {
     pub(crate) config_store: Arc<ConfigStore>,
     pub(crate) session_store: Arc<SessionStore>,
     pub(crate) diag: Arc<DiagnosticHub>,
+    pub(crate) dialogue_catalog: Arc<DialogueCatalog>,
+    pub(crate) llm_daemon: Arc<LocalLlmDaemon>,
     pub(crate) shared: Arc<RwLock<SharedState>>,
     pub(crate) tts_queue: Arc<VoicePriorityQueue>,
     pub(crate) ptt: Arc<PushToTalkRecorder>,
@@ -48,7 +51,6 @@ pub struct EngineerRuntime {
     pub(crate) quick_pits_executor: Arc<AcQuickPitsExecutor>,
     pub(crate) pitstop_auto_apply: Arc<AtomicBool>,
     pub(crate) app_handle: Arc<Mutex<Option<AppHandle>>>,
-    pub(crate) pending_cmd: Arc<Mutex<Option<AdapterCommand>>>,
     pub(crate) wake: PollWake,
     pub(crate) stop_flag: Arc<AtomicBool>,
     pub(crate) poll_handle: Mutex<Option<JoinHandle<()>>>,
@@ -62,10 +64,13 @@ impl EngineerRuntime {
     pub fn initialize_in_dir(data_dir: &std::path::Path) -> Result<Arc<Self>, DomainError> {
         let diag = Arc::new(DiagnosticHub::new(data_dir.join("logs")));
         let config_store = Arc::new(ConfigStore::new(data_dir.join("config"))?);
+        let dialogue_catalog = Arc::new(DialogueCatalog::load_or_create(config_store.config_dir()));
+        let llm_daemon = Arc::new(LocalLlmDaemon::new());
         let session_store =
             Arc::new(SessionStore::open(data_dir.join("sessions").join("fda_sessions.db"))?);
 
         let mut settings = config_store.load_settings()?;
+        settings.simulator_source = "assetto_corsa".to_string();
         if settings.ac_install_dir.trim().is_empty() {
             if let Some(detected) = auto_detect_ac_install_dir() {
                 settings.ac_install_dir = detected.to_string_lossy().into_owned();
@@ -79,23 +84,9 @@ impl EngineerRuntime {
             }
         }
 
-        let initial_source = if settings.simulator_source == "replay" {
-            "replay".to_string()
-        } else {
-            "assetto_corsa".to_string()
-        };
-        let initial_caps = if initial_source == "replay" {
-            TelemetryReplayAdapter::default().capabilities()
-        } else {
-            let mut ac = AssettoCorsaAdapter::new();
-            ac.set_pitstop_auto_apply(settings.pitstop_auto_apply);
-            ac.capabilities()
-        };
-        let initial_mode = if initial_source == "replay" {
-            SourceMode::Replay
-        } else {
-            SourceMode::Live
-        };
+        let mut ac = AssettoCorsaAdapter::new();
+        ac.set_pitstop_auto_apply(settings.pitstop_auto_apply);
+        let initial_caps = ac.capabilities();
 
         let mut radio_log = VecDeque::with_capacity(MAX_RADIO_LOG);
         for msg in session_store.list_recent_radio(30) {
@@ -119,14 +110,14 @@ impl EngineerRuntime {
                 .map(ControllerButtonBinding::display_label),
             input_level_pct: 0,
             active_input_device: settings.audio_input_device.clone(),
+            radio_silence_label: None,
+            llm_active: settings.llm_enabled,
             last_error: None,
         };
 
         let shared = Arc::new(RwLock::new(SharedState {
             settings: settings.clone(),
-            active_source: initial_source,
             connection_state: ConnectionState::Disconnected,
-            source_mode: initial_mode,
             capabilities: initial_caps,
             telemetry: None,
             pace: PaceAnalysis::default(),
@@ -136,6 +127,7 @@ impl EngineerRuntime {
             trace_recorder: LapTraceRecorder::default(),
             active_reference: None,
             explicit_reference_id: None,
+            active_setup: None,
             last_completed_lap_id: None,
             live_corner_feedback: None,
             radio_log,
@@ -144,6 +136,11 @@ impl EngineerRuntime {
             compounds_source: DataQuality::Unavailable,
             last_discovered_car: String::new(),
             voice_status,
+            conversation_memory: ConversationMemory::default(),
+            active_race_rules: RaceRulesConfig::fda_sprint_default(),
+            pinned_strategy_id: None,
+            cached_compound_rows: Vec::new(),
+            cached_pit_profile: TrackPitProfile::fallback("", ""),
         }));
 
         let app_handle: Arc<Mutex<Option<AppHandle>>> = Arc::new(Mutex::new(None));
@@ -213,6 +210,8 @@ impl EngineerRuntime {
                 config_store,
                 session_store,
                 diag,
+                dialogue_catalog,
+                llm_daemon,
                 shared,
                 tts_queue,
                 ptt,
@@ -220,12 +219,18 @@ impl EngineerRuntime {
                 quick_pits_executor,
                 pitstop_auto_apply,
                 app_handle,
-                pending_cmd: Arc::new(Mutex::new(None)),
                 wake: PollWake::new(),
                 stop_flag: Arc::new(AtomicBool::new(false)),
                 poll_handle: Mutex::new(None),
             }
         });
+
+        runtime.llm_daemon.sync_enabled_state(
+            settings.llm_enabled,
+            &settings.llm_server_path,
+            &settings.llm_model_path,
+            &runtime.diag,
+        );
 
         if let Ok(mut guard) = runtime.shared.write() {
             guard.voice_status.stt_available = runtime.ptt.is_stt_available();
@@ -254,6 +259,7 @@ impl EngineerRuntime {
     pub fn stop(&self) {
         self.ptt_input.stop();
         self.ptt.shutdown();
+        self.llm_daemon.shutdown();
         self.tts_queue.shutdown();
         self.quick_pits_executor.cancel_active();
         self.stop_flag.store(true, Ordering::SeqCst);
@@ -263,6 +269,7 @@ impl EngineerRuntime {
                 let _ = handle.join();
             }
         }
+        self.session_store.close_active_session();
     }
 
     pub fn get_snapshot(&self) -> EngineerStateSnapshot {
@@ -290,8 +297,8 @@ impl EngineerRuntime {
         Ok(saved)
     }
 
-    pub fn update_settings(&self, updated: AppSettings) -> Result<AppSettings, DomainError> {
-        let previous_source = self.get_settings().simulator_source;
+    pub fn update_settings(&self, mut updated: AppSettings) -> Result<AppSettings, DomainError> {
+        updated.simulator_source = "assetto_corsa".to_string();
         let saved = self.config_store.save_settings(&updated)?;
 
         self.ptt
@@ -308,6 +315,13 @@ impl EngineerRuntime {
         let tts_avail = new_tts.is_available();
         self.tts_queue.set_backend(new_tts);
 
+        self.llm_daemon.sync_enabled_state(
+            saved.llm_enabled,
+            &saved.llm_server_path,
+            &saved.llm_model_path,
+            &self.diag,
+        );
+
         if let Ok(mut guard) = self.shared.write() {
             guard.settings = saved.clone();
             guard.voice_status.stt_model = self.ptt.resolved_model_label();
@@ -316,17 +330,17 @@ impl EngineerRuntime {
             guard.voice_status.tts_available = tts_avail;
             guard.voice_status.tts_backend = tts_name;
             guard.voice_status.is_muted = saved.tts_muted;
+            guard.voice_status.llm_active = saved.llm_enabled;
             guard.voice_status.ptt_hotkey = saved.ptt_hotkey.clone();
             guard.voice_status.active_input_device = saved.audio_input_device.clone();
             guard.voice_status.ptt_controller_label = saved
                 .ptt_controller_button
                 .as_ref()
                 .map(ControllerButtonBinding::display_label);
-            if guard.active_source != "replay" {
-                let mut ac_adapter = AssettoCorsaAdapter::new();
-                ac_adapter.set_pitstop_auto_apply(saved.pitstop_auto_apply);
-                guard.capabilities = ac_adapter.capabilities();
-            }
+
+            let mut ac_adapter = AssettoCorsaAdapter::new();
+            ac_adapter.set_pitstop_auto_apply(saved.pitstop_auto_apply);
+            guard.capabilities = ac_adapter.capabilities();
             guard.last_discovered_car.clear();
             if let Some(frame) = guard.telemetry.clone() {
                 self.refresh_compounds_locked(&mut guard, &frame);
@@ -349,86 +363,54 @@ impl EngineerRuntime {
             None,
         );
 
-        if saved.simulator_source != previous_source {
-            let _ = self.switch_simulator_source(&saved.simulator_source, false);
-        } else {
-            self.emit_snapshot();
-        }
+        self.emit_snapshot();
         Ok(saved)
     }
 
-    pub fn switch_simulator_source(
-        &self,
-        source: &str,
-        reset_replay: bool,
-    ) -> EngineerStateSnapshot {
-        let normalized = if source == "replay" {
-            "replay"
-        } else {
-            "assetto_corsa"
-        };
+    pub fn get_local_llm_status(&self) -> LocalLlmStatus {
+        let s = self.get_settings();
+        self.llm_daemon
+            .status(s.llm_enabled, &s.llm_server_path, &s.llm_model_path)
+    }
 
+    pub fn set_local_llm_enabled(&self, enabled: bool) -> Result<LocalLlmStatus, DomainError> {
+        let mut s = self.get_settings();
+        s.llm_enabled = enabled;
+        let saved = self.config_store.save_settings(&s)?;
         if let Ok(mut guard) = self.shared.write() {
-            guard.active_source = normalized.to_string();
-            guard.source_mode = if normalized == "replay" {
-                SourceMode::Replay
-            } else {
-                SourceMode::Live
-            };
-            guard.connection_state = ConnectionState::Disconnected;
-            guard.capabilities = if normalized == "replay" {
-                TelemetryReplayAdapter::default().capabilities()
-            } else {
-                let mut ac = AssettoCorsaAdapter::new();
-                ac.set_pitstop_auto_apply(guard.settings.pitstop_auto_apply);
-                ac.capabilities()
-            };
-            guard.telemetry = None;
-            guard.pace = PaceAnalysis::default();
-            guard.strategy = FuelStrategySnapshot::default();
-            guard.processor.reset();
-            guard.trace_recorder.reset();
-            guard.active_reference = None;
-            guard.explicit_reference_id = None;
-            guard.last_completed_lap_id = None;
-            guard.live_corner_feedback = None;
-            guard.available_compounds.clear();
-            guard.available_compound_entries.clear();
-            guard.compounds_source = DataQuality::Unavailable;
-            guard.last_discovered_car.clear();
-            guard.settings.simulator_source = normalized.to_string();
-            if let Err(err) = self.config_store.save_settings(&guard.settings) {
-                self.diag.warn(
-                    "STORAGE",
-                    "Error persistiendo cambio de fuente",
-                    Some(err.to_string()),
-                );
-            }
+            guard.settings = saved.clone();
+            guard.voice_status.llm_active = saved.llm_enabled;
         }
-
-        if let Ok(mut cmd) = self.pending_cmd.lock() {
-            *cmd = Some(AdapterCommand::Switch {
-                source: normalized.to_string(),
-                reset_replay,
-            });
-        }
-        self.wake.notify();
-
-        let label = if normalized == "replay" {
-            "FDA Replay (Grabado)"
-        } else {
-            "Assetto Corsa (AC1)"
-        };
-        self.append_radio_message(
-            MessageCategory::System,
-            None,
-            format!("Fuente cambiada a {label}."),
-            "SYSTEM",
-            false,
-            SpeechPriority::Info,
+        self.llm_daemon.sync_enabled_state(
+            saved.llm_enabled,
+            &saved.llm_server_path,
+            &saved.llm_model_path,
+            &self.diag,
         );
         self.emit_snapshot();
-        self.get_snapshot()
+        Ok(self.get_local_llm_status())
+    }
+
+    pub fn get_dialogue_catalog_status(&self) -> DialogueCatalogStatus {
+        self.dialogue_catalog.status()
+    }
+
+    pub fn reload_dialogue_catalog(&self) -> DialogueCatalogStatus {
+        let status = self.dialogue_catalog.reload();
+        if let Some(ref warn) = status.warning {
+            self.diag
+                .warn("DIALOGUES", warn.clone(), Some(status.file_path.clone()));
+        } else {
+            self.diag.info(
+                "DIALOGUES",
+                format!(
+                    "Catálogo dialogues_es.json recargado ({} intenciones, {} variantes)",
+                    status.loaded_keys, status.variant_count
+                ),
+                None,
+            );
+        }
+        status
     }
 
     pub fn prepare_pit_stop(&self, request: &PitStopRequest) -> Result<PitStopPlan, DomainError> {
@@ -439,8 +421,7 @@ impl EngineerRuntime {
                 .map_err(|_| DomainError::PitStopValidation("Estado ocupado.".into()))?;
             let frame_clone = guard.telemetry.clone();
             let strategy_clone = guard.strategy.clone();
-            let pitstop_auto_apply =
-                guard.settings.pitstop_auto_apply && guard.source_mode == SourceMode::Live;
+            let pitstop_auto_apply = guard.settings.pitstop_auto_apply;
             let entries_clone = if !guard.available_compound_entries.is_empty() {
                 guard.available_compound_entries.clone()
             } else {
@@ -490,7 +471,7 @@ impl EngineerRuntime {
     }
 
     pub fn confirm_pit_stop(&self) -> Result<PitConfirmResponse, DomainError> {
-        let (pending, ctx, is_live_source) = {
+        let (pending, ctx) = {
             let guard = self
                 .shared
                 .read()
@@ -520,14 +501,10 @@ impl EngineerRuntime {
                 pitstop_auto_apply: guard.settings.pitstop_auto_apply,
                 documents_dir: None,
             };
-            (pending, ctx, guard.source_mode == SourceMode::Live)
+            (pending, ctx)
         };
 
-        let exec_result = if is_live_source {
-            self.quick_pits_executor.execute_with_context(&pending, &ctx)
-        } else {
-            AssistedPitStopExecutor.execute_confirmed_plan(&pending)
-        };
+        let exec_result = self.quick_pits_executor.execute_with_context(&pending, &ctx);
 
         self.diag.info(
             "PITSTOP",
@@ -625,7 +602,7 @@ mod tests {
 
     use crate::core::models::{
         EnvironmentTelemetry, LapSummary, LiveCornerFeedback, RaceFlag, ReferenceLapRecord,
-        SessionType, SimStatus, TelemetryFrame, TraceSample, TyreTelemetry, WheelQuad,
+        SessionType, SimStatus, SourceMode, TelemetryFrame, TraceSample, TyreTelemetry, WheelQuad,
     };
 
     fn unique_temp_dir(prefix: &str) -> PathBuf {
@@ -751,7 +728,7 @@ mod tests {
 
         let session_id = rt
             .session_store
-            .start_session("Assetto Corsa (AC1)", "LIVE", "gt3", "monza", "", "RACE")
+            .start_session("Assetto Corsa (AC1)", "gt3", "monza", "", "RACE")
             .unwrap();
 
         let lap1_id = rt
@@ -769,6 +746,7 @@ mod tests {
                 tyre_compound: "Medium".into(),
                 avg_wear_pct: None,
                 recorded_at_ms: 1000,
+                ..Default::default()
             })
             .unwrap();
         let best_trace = make_trace_with_corner(330.0, 102.0, 88_000);
@@ -782,21 +760,15 @@ mod tests {
             g.last_completed_lap_id = Some(lap1_id);
         }
 
-        // Verify SessionRemaining & GapStatus replies
         let rem_res =
             rt.handle_driver_message("¿Cuánto falta para el final de la carrera?", "VOICE");
         assert_eq!(rem_res.intent_type, "SESSION_REMAINING");
-        assert!(
-            rem_res.reply.contains("Faltan 7 vueltas"),
-            "reply was: {}",
-            rem_res.reply
-        );
+        assert!(rem_res.reply.contains("Faltan 7 vueltas"));
 
         let gap_res = rt.handle_driver_message("diferencia con el primero", "VOICE");
         assert_eq!(gap_res.intent_type, "GAP_STATUS");
-        assert!(gap_res.reply.contains("P2"), "reply was: {}", gap_res.reply);
+        assert!(gap_res.reply.contains("P2"));
 
-        // Add slower lap 2 braking 15m later
         let lap2_id = rt
             .session_store
             .record_lap(&LapSummary {
@@ -812,6 +784,7 @@ mod tests {
                 tyre_compound: "Medium".into(),
                 avg_wear_pct: None,
                 recorded_at_ms: 2000,
+                ..Default::default()
             })
             .unwrap();
         let slow_trace = make_trace_with_corner(345.0, 96.0, 88_500);
@@ -826,11 +799,11 @@ mod tests {
         assert_eq!(res.intent_type, "CORNER_TIME_LOSS");
         assert!(res.reply.contains("te pasaste 15 metros de frenada"));
 
-        // Verify diagnostics snapshot works
-        let diag_snap = rt.get_diagnostics();
-        assert!(!diag_snap.events.is_empty());
+        // Track benchmark voice query returns PB & Theoretical Best
+        let bench_res = rt.handle_driver_message("¿Cuál es mi mejor teórico aquí?", "VOICE");
+        assert_eq!(bench_res.intent_type, "TRACK_BENCHMARK_STATUS");
+        assert!(bench_res.reply.contains("1:28.000"));
 
-        // Verify external .fdalap reference override
         let ext_ref = ReferenceLapRecord {
             id: "ext_pro_1".into(),
             driver_name: "Pro Driver".into(),
@@ -843,6 +816,7 @@ mod tests {
             surface_grip: None,
             setup_name: "Qualy".into(),
             setup_hash: None,
+            setup_trim_hash: None,
             track_length_m: 2000.0,
             imported_at_ms: 3000,
         };

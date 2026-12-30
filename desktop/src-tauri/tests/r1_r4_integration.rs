@@ -560,7 +560,7 @@ fn r2_runtime_and_store_compare_default_best_and_explicit_fdalap_and_tts() {
     let dir = unique_temp_dir("fda_m7_r2");
     let config_store = ConfigStore::new(dir.join("config")).unwrap();
     let settings = AppSettings {
-        simulator_source: "replay".into(),
+        simulator_source: "assetto_corsa".into(),
         tts_backend: "disabled".into(),
         tts_muted: true,
         driver_name: "Piloto FDA".into(),
@@ -571,11 +571,11 @@ fn r2_runtime_and_store_compare_default_best_and_explicit_fdalap_and_tts() {
     // Seed SQLite SessionStore before initializing EngineerRuntime
     let store = SessionStore::open(dir.join("sessions").join("fda_sessions.db")).unwrap();
 
-    // 1. Faster LIVE lap that must NOT contaminate REPLAY mode
-    let live_sid = store
-        .start_session("Assetto Corsa (AC1)", "LIVE", "ks_ferrari_488_gt3", "monza", "", "RACE")
+    // 1. Faster lap on DIFFERENT car ("other_car") must NOT contaminate ks_ferrari_488_gt3 records
+    let other_sid = store
+        .start_session("Assetto Corsa (AC1)", "other_car", "monza", "", "RACE")
         .unwrap();
-    let live_lap_id = store
+    let other_lap_id = store
         .record_lap(&LapSummary {
             lap_number: 1,
             lap_time_ms: 75_000,
@@ -589,14 +589,15 @@ fn r2_runtime_and_store_compare_default_best_and_explicit_fdalap_and_tts() {
             tyre_compound: "Soft".into(),
             avg_wear_pct: None,
             recorded_at_ms: 900,
+            ..Default::default()
         })
         .unwrap();
     let live_trace = make_corner_trace(310.0, 115.0, 75_000);
-    store.record_lap_trace(live_lap_id, live_sid, 2000.0, &live_trace);
+    store.record_lap_trace(other_lap_id, other_sid, 2000.0, &live_trace);
 
-    // 2. REPLAY session with Lap 1 (personal best, 330m brake), invalid Lap 99, and Lap 2 (345m brake => -15m)
-    let replay_sid = store
-        .start_session("FDA Replay (Grabado)", "REPLAY", "ks_ferrari_488_gt3", "monza", "", "RACE")
+    // 2. LIVE session for ks_ferrari_488_gt3 / monza with Lap 1 (personal best, 330m brake), invalid Lap 2, and Lap 3 (345m brake => -15m)
+    let target_sid = store
+        .start_session("Assetto Corsa (AC1)", "ks_ferrari_488_gt3", "monza", "", "RACE")
         .unwrap();
 
     let lap1_id = store
@@ -613,10 +614,11 @@ fn r2_runtime_and_store_compare_default_best_and_explicit_fdalap_and_tts() {
             tyre_compound: "Medium".into(),
             avg_wear_pct: None,
             recorded_at_ms: 1000,
+            ..Default::default()
         })
         .unwrap();
     let lap1_trace = make_corner_trace(330.0, 102.0, 88_000);
-    store.record_lap_trace(lap1_id, replay_sid, 2000.0, &lap1_trace);
+    store.record_lap_trace(lap1_id, target_sid, 2000.0, &lap1_trace);
 
     // Invalid cut lap faster than Lap 1: must be ignored by both best & latest queries
     let invalid_lap_id = store
@@ -633,10 +635,11 @@ fn r2_runtime_and_store_compare_default_best_and_explicit_fdalap_and_tts() {
             tyre_compound: "Medium".into(),
             avg_wear_pct: None,
             recorded_at_ms: 1500,
+            ..Default::default()
         })
         .unwrap();
     let invalid_trace = make_corner_trace(360.0, 120.0, 82_000);
-    store.record_lap_trace(invalid_lap_id, replay_sid, 2000.0, &invalid_trace);
+    store.record_lap_trace(invalid_lap_id, target_sid, 2000.0, &invalid_trace);
 
     let lap2_id = store
         .record_lap(&LapSummary {
@@ -652,10 +655,11 @@ fn r2_runtime_and_store_compare_default_best_and_explicit_fdalap_and_tts() {
             tyre_compound: "Medium".into(),
             avg_wear_pct: None,
             recorded_at_ms: 2000,
+            ..Default::default()
         })
         .unwrap();
     let lap2_trace = make_corner_trace(345.0, 96.0, 88_500);
-    store.record_lap_trace(lap2_id, replay_sid, 2000.0, &lap2_trace);
+    store.record_lap_trace(lap2_id, target_sid, 2000.0, &lap2_trace);
     drop(store);
 
     // Verify comparator arithmetic directly
@@ -684,23 +688,40 @@ fn r2_runtime_and_store_compare_default_best_and_explicit_fdalap_and_tts() {
     assert_eq!(cmp.corners[0].brake_diff_m, Some(-15.0));
 
     let rt = EngineerRuntime::initialize_in_dir(&dir).unwrap();
-    rt.start_polling();
+    let running = Arc::new(AtomicBool::new(true));
+    let mut snap_raw = make_raw_ac_snapshot(2, 10);
+    snap_raw.static_info.car_model = encode_utf16_fixed("ks_ferrari_488_gt3");
+    snap_raw.static_info.track = encode_utf16_fixed("monza");
+    let mem_state = Arc::new(Mutex::new(MockMemState {
+        open: false,
+        open_calls: 0,
+        close_calls: 0,
+        snapshot: Some(snap_raw),
+    }));
+    let mock_ac = AssettoCorsaAdapter::with_components(
+        MockMem {
+            state: Arc::clone(&mem_state),
+        },
+        MockMonitor {
+            running: Arc::clone(&running),
+        },
+    );
+    rt.start_polling_with_adapter(Box::new(mock_ac));
 
-    // Wait for Replay adapter to populate active telemetry (car=ks_ferrari_488_gt3, track=monza)
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
         let snap = rt.get_snapshot();
-        if snap.connection_state == ConnectionState::Replay && snap.telemetry.is_some() {
+        if snap.connection_state == ConnectionState::Connected && snap.telemetry.is_some() {
             break;
         }
         thread::sleep(Duration::from_millis(25));
     }
     assert!(
         rt.get_snapshot().telemetry.is_some(),
-        "Replay adapter should populate active telemetry"
+        "AC1 mock adapter should populate active telemetry"
     );
 
-    // Default query compares Lap 2 against own best Lap 1 (filtered by source_mode=REPLAY & is_valid_for_pace)
+    // Default query compares Lap 3 against own best Lap 1 (filtered by car/track & is_valid_for_pace)
     let default_reply = rt.handle_driver_message("¿En qué curva pierdo más tiempo?", "VOICE");
     assert_eq!(default_reply.intent_type, "CORNER_TIME_LOSS");
     assert!(
@@ -721,7 +742,7 @@ fn r2_runtime_and_store_compare_default_best_and_explicit_fdalap_and_tts() {
             && m.text == default_reply.reply
     }));
 
-    // Explicit .fdalap reference override (braking at 320m => 25m earlier than Lap 2)
+    // Explicit .fdalap reference override (braking at 320m => 25m earlier than Lap 3)
     let ext_file = FdaLapFile {
         format_version: FDALAP_FORMAT_VERSION,
         driver_name: "Pro Driver".into(),
@@ -734,6 +755,8 @@ fn r2_runtime_and_store_compare_default_best_and_explicit_fdalap_and_tts() {
         surface_grip: None,
         setup_name: "Qualy".into(),
         setup_hash: None,
+        setup_trim_hash: None,
+        setup_parameters: Default::default(),
         track_length_m: 2000.0,
         exported_at_ms: 3000,
         trace: make_corner_trace(320.0, 108.0, 87_000),
@@ -1095,30 +1118,54 @@ fn r4_runtime_disconnect_clears_telemetry_corner_feedback_and_session_state() {
     let config_store = ConfigStore::new(dir.join("config")).unwrap();
     config_store
         .save_settings(&AppSettings {
-            simulator_source: "replay".into(),
+            simulator_source: "assetto_corsa".into(),
             tts_backend: "disabled".into(),
             tts_muted: true,
             ..AppSettings::default()
         })
         .unwrap();
 
+    let running = Arc::new(AtomicBool::new(true));
+    let mem_state = Arc::new(Mutex::new(MockMemState {
+        open: false,
+        open_calls: 0,
+        close_calls: 0,
+        snapshot: Some(make_raw_ac_snapshot(2, 1)),
+    }));
+    let mock_ac = AssettoCorsaAdapter::with_components(
+        MockMem {
+            state: Arc::clone(&mem_state),
+        },
+        MockMonitor {
+            running: Arc::clone(&running),
+        },
+    );
+
     let rt = EngineerRuntime::initialize_in_dir(&dir).unwrap();
-    rt.start_polling();
+    rt.start_polling_with_adapter(Box::new(mock_ac));
 
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
         let snap = rt.get_snapshot();
-        if snap.connection_state == ConnectionState::Replay && snap.telemetry.is_some() {
+        if snap.connection_state == ConnectionState::Connected && snap.telemetry.is_some() {
             break;
         }
         thread::sleep(Duration::from_millis(25));
     }
     let connected_snap = rt.get_snapshot();
-    assert_eq!(connected_snap.connection_state, ConnectionState::Replay);
+    assert_eq!(connected_snap.connection_state, ConnectionState::Connected);
     assert!(connected_snap.telemetry.is_some());
 
-    // Switching out / disconnecting resets state cleanly back to Disconnected
-    let disconnected_snap = rt.switch_simulator_source("assetto_corsa", false);
+    // Simulate AC1 process exiting -> poller detects disconnect and clears active session state
+    running.store(false, Ordering::SeqCst);
+    let disconnect_deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < disconnect_deadline {
+        if rt.get_snapshot().connection_state == ConnectionState::Disconnected {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    let disconnected_snap = rt.get_snapshot();
     assert_eq!(
         disconnected_snap.connection_state,
         ConnectionState::Disconnected
@@ -1127,14 +1174,6 @@ fn r4_runtime_disconnect_clears_telemetry_corner_feedback_and_session_state() {
     assert!(disconnected_snap.live_corner_feedback.is_none());
     assert!(disconnected_snap.available_compounds.is_empty());
     assert_eq!(disconnected_snap.compounds_source, DataQuality::Unavailable);
-
-    // Wait briefly to confirm poller keeps Disconnected when acs.exe is not running
-    thread::sleep(Duration::from_millis(80));
-    let settled = rt.get_snapshot();
-    if settled.connection_state == ConnectionState::Disconnected {
-        assert!(settled.telemetry.is_none());
-        assert!(settled.live_corner_feedback.is_none());
-    }
 
     rt.stop();
     let _ = fs::remove_dir_all(dir);

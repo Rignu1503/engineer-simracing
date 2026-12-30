@@ -4,18 +4,20 @@ import { engineerApi } from "../services/api";
 import {
   useCarModel,
   useEngineerStore,
-  useSimulatorSource,
   useVoice,
 } from "../state/useEngineerStore";
 import type {
   AppSettings,
   AudioInputDeviceInfo,
+  DialogueCatalogStatus,
+  LocalLlmStatus,
   MicTestResult,
   SystemDiagnosticsSnapshot,
 } from "../types/engineer";
 import { acceleratorFromKeyboardEvent } from "../utils/hotkeys";
 import { CarProfileSettingsSection } from "./settings/CarProfileSettingsSection";
 import { DiagnosticsPanelSection } from "./settings/DiagnosticsPanelSection";
+import { LocalAiDialoguesSection } from "./settings/LocalAiDialoguesSection";
 import { SimulatorSettingsSection } from "./settings/SimulatorSettingsSection";
 import { VoiceMicSettingsSection } from "./settings/VoiceMicSettingsSection";
 
@@ -31,7 +33,6 @@ export function SettingsDrawer() {
   const setOpen = useEngineerStore((s) => s.setSettingsOpen);
   const settings = useEngineerStore((s) => s.settings);
   const setSettings = useEngineerStore((s) => s.setSettings);
-  const simulatorSource = useSimulatorSource();
   const telemetryCarModel = useCarModel();
   const setLastError = useEngineerStore((s) => s.setLastError);
   const voice = useVoice();
@@ -58,6 +59,10 @@ export function SettingsDrawer() {
   const [micTestError, setMicTestError] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<SystemDiagnosticsSnapshot | null>(null);
   const [isLoadingDiagnostics, setIsLoadingDiagnostics] = useState(false);
+  const [llmStatus, setLlmStatus] = useState<LocalLlmStatus | null>(null);
+  const [dialogueStatus, setDialogueStatus] = useState<DialogueCatalogStatus | null>(null);
+  const [isTogglingLlm, setIsTogglingLlm] = useState(false);
+  const [isReloadingDialogues, setIsReloadingDialogues] = useState(false);
 
   const wasOpenRef = useRef(false);
   const isCapturingControllerRef = useRef(false);
@@ -89,6 +94,19 @@ export function SettingsDrawer() {
       // Non-fatal in headless/test environments
     } finally {
       setIsLoadingMics(false);
+    }
+  }, []);
+
+  const loadAiAndDialogueStatus = useCallback(async () => {
+    try {
+      const [llm, dlg] = await Promise.all([
+        engineerApi.getLocalLlmStatus().catch(() => null),
+        engineerApi.getDialogueCatalogStatus().catch(() => null),
+      ]);
+      if (llm) setLlmStatus(llm);
+      if (dlg) setDialogueStatus(dlg);
+    } catch {
+      // Non-fatal in headless test mocks
     }
   }, []);
 
@@ -172,10 +190,11 @@ export function SettingsDrawer() {
         setCarModel(telemetryCarModel);
       }
       void loadMicrophones();
+      void loadAiAndDialogueStatus();
     } else if (draft === null && settings !== null) {
       setDraft(settings);
     }
-  }, [isOpen, settings, draft, carModel, telemetryCarModel, cancelControllerCaptureIfActive, loadMicrophones]);
+  }, [isOpen, settings, draft, carModel, telemetryCarModel, cancelControllerCaptureIfActive, loadMicrophones, loadAiAndDialogueStatus]);
 
   useEffect(() => {
     if (isOpen && activeTab === "diagnostics") {
@@ -244,7 +263,7 @@ export function SettingsDrawer() {
       // Apply current draft microphone/gain/model immediately before testing
       const synced = await engineerApi.updateConfig({
         ...draft,
-        simulator_source: simulatorSource,
+        simulator_source: "assetto_corsa",
       });
       if (synced) {
         setSettings(synced);
@@ -302,7 +321,7 @@ export function SettingsDrawer() {
     try {
       const saved = await engineerApi.updateConfig({
         ...draft,
-        simulator_source: simulatorSource,
+        simulator_source: "assetto_corsa",
       });
       setSettings(saved);
       setOpen(false);
@@ -369,6 +388,44 @@ export function SettingsDrawer() {
   const handleClearDiagnostics = async () => {
     await engineerApi.clearDiagnostics();
     await loadDiagnostics();
+  };
+
+  const handleToggleLlmImmediate = async (enabled: boolean) => {
+    if (isTogglingLlm) return;
+    setIsTogglingLlm(true);
+    setDraft((prev) => (prev ? { ...prev, llm_enabled: enabled } : prev));
+    try {
+      const status = await engineerApi.setLocalLlmEnabled(enabled);
+      if (status) {
+        setLlmStatus(status);
+      }
+      if (settings) {
+        setSettings({ ...settings, llm_enabled: enabled });
+      }
+    } catch (err) {
+      setLastError(
+        err instanceof Error ? err.message : "No se pudo cambiar el Modo IA Local.",
+      );
+    } finally {
+      setIsTogglingLlm(false);
+    }
+  };
+
+  const handleReloadDialogues = async () => {
+    if (isReloadingDialogues) return;
+    setIsReloadingDialogues(true);
+    try {
+      const status = await engineerApi.reloadDialogueCatalog();
+      if (status) {
+        setDialogueStatus(status);
+      }
+    } catch (err) {
+      setLastError(
+        err instanceof Error ? err.message : "No se pudo recargar dialogues_es.json.",
+      );
+    } finally {
+      setIsReloadingDialogues(false);
+    }
   };
 
   return (
@@ -481,6 +538,17 @@ export function SettingsDrawer() {
                       );
                       setControllerCaptureMsg(null);
                     }}
+                  />
+
+                  <LocalAiDialoguesSection
+                    draft={draft}
+                    llmStatus={llmStatus}
+                    dialogueStatus={dialogueStatus}
+                    isTogglingLlm={isTogglingLlm}
+                    isReloadingDialogues={isReloadingDialogues}
+                    onChangeDraft={setDraft}
+                    onToggleLlmImmediate={(enabled) => void handleToggleLlmImmediate(enabled)}
+                    onReloadDialogues={() => void handleReloadDialogues()}
                   />
 
                   <CarProfileSettingsSection

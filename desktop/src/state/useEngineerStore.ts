@@ -130,6 +130,8 @@ function resolveVoice(prev: VoiceStatus | null, next: VoiceStatus): VoiceStatus 
     (prev.ptt_controller_label ?? null) === (next.ptt_controller_label ?? null) &&
     (prev.input_level_pct ?? 0) === (next.input_level_pct ?? 0) &&
     (prev.active_input_device ?? null) === (next.active_input_device ?? null) &&
+    (prev.radio_silence_label ?? null) === (next.radio_silence_label ?? null) &&
+    Boolean(prev.llm_active) === Boolean(next.llm_active) &&
     prev.last_error === next.last_error
   ) {
     return prev;
@@ -216,6 +218,8 @@ function areStrategyOptionsEqual(
       a.is_feasible !== b.is_feasible ||
       a.total_fuel_needed_liters !== b.total_fuel_needed_liters ||
       a.rationale !== b.rationale ||
+      a.plan_id !== b.plan_id ||
+      a.delta_vs_best_ms !== b.delta_vs_best_ms ||
       !areArraysEqual(a.pit_laps, b.pit_laps) ||
       !areArraysEqual(a.fuel_to_add_per_stop_liters, b.fuel_to_add_per_stop_liters)
     ) {
@@ -223,6 +227,24 @@ function areStrategyOptionsEqual(
     }
   }
   return true;
+}
+
+function areTacticalAdvicesEqual(
+  a: FuelStrategySnapshot["tactical_advice"],
+  b: FuelStrategySnapshot["tactical_advice"],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return !a && !b;
+  return (
+    a.active_plan_id === b.active_plan_id &&
+    a.limiting_wheel === b.limiting_wheel &&
+    a.limiting_wheel_life_pct === b.limiting_wheel_life_pct &&
+    a.estimated_tyre_laps_left === b.estimated_tyre_laps_left &&
+    a.wear_drift_warning === b.wear_drift_warning &&
+    a.next_stop_lap === b.next_stop_lap &&
+    a.next_stop_compound === b.next_stop_compound &&
+    (a.fuel_save?.summary ?? null) === (b.fuel_save?.summary ?? null)
+  );
 }
 
 function resolveStrategy(
@@ -244,7 +266,8 @@ function resolveStrategy(
     prev.pit_window_start === next.pit_window_start &&
     prev.pit_window_end === next.pit_window_end &&
     areFuelMetricsEqual(prev.fuel_metrics, next.fuel_metrics) &&
-    areStrategyOptionsEqual(prev.strategy_options, next.strategy_options)
+    areStrategyOptionsEqual(prev.strategy_options, next.strategy_options) &&
+    areTacticalAdvicesEqual(prev.tactical_advice, next.tactical_advice)
   ) {
     return prev;
   }
@@ -256,9 +279,12 @@ function synchronizeSettingsFromSnapshot(
   next: EngineerStateSnapshot,
 ): AppSettings | null {
   if (current === null) return null;
+  const nextLlm = Boolean(next.voice.llm_active);
+  const curLlm = Boolean(current.llm_enabled);
   if (
     current.simulator_source === next.simulator_source &&
-    current.tts_muted === next.voice.is_muted
+    current.tts_muted === next.voice.is_muted &&
+    (next.voice.llm_active === undefined || curLlm === nextLlm)
   ) {
     return current;
   }
@@ -266,6 +292,7 @@ function synchronizeSettingsFromSnapshot(
     ...current,
     simulator_source: next.simulator_source,
     tts_muted: next.voice.is_muted,
+    ...(next.voice.llm_active !== undefined ? { llm_enabled: nextLlm } : {}),
   };
 }
 

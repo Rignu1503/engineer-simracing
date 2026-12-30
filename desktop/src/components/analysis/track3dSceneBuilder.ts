@@ -46,6 +46,11 @@ export interface GtCarRig {
   group: Group;
   bodyMaterial: MeshStandardMaterial;
   brakeLightMaterial: MeshBasicMaterial;
+  shadowMaterial: MeshBasicMaterial;
+  shellMaterials: MeshStandardMaterial[];
+  accentMaterials: Array<MeshStandardMaterial | MeshBasicMaterial>;
+  baseHexColor: string;
+  isGhostActive: boolean;
   frontSteerPivots: [Group, Group];
   wheelSpinNodes: Group[];
 }
@@ -349,8 +354,8 @@ function buildRacingLineRibbonGeometry(
   }
   smoothPts[sampleCount - 1] = getPt(baseSegments);
 
-  const halfW = 0.24;
-  const liftY = side === "target" ? 0.085 : 0.065;
+  const halfW = 0.22;
+  const liftY = side === "target" ? 0.036 : 0.026;
   const positions = new Float32Array(sampleCount * 2 * 3);
   const colors = new Float32Array(sampleCount * 2 * 3);
 
@@ -684,9 +689,62 @@ export function createGtCarRig(hexColor: string, layer: number): GtCarRig {
     group,
     bodyMaterial: bodyMat,
     brakeLightMaterial: brakeLightMat,
+    shadowMaterial: shadowMat,
+    shellMaterials: [bodyMat, darkTrimMat, glassMat, rimMat, spokeMat],
+    accentMaterials: [stripeMat, headlightMat, brakeLightMat],
+    baseHexColor: hexColor,
+    isGhostActive: false,
     frontSteerPivots: [frontLeftPivot, frontRightPivot],
     wheelSpinNodes: [flSpin, frSpin, rlSpin, rrSpin],
   };
+}
+
+/**
+ * Toggles full-rig translucent hologram ghost rendering across ALL meshes of a GT3 car
+ * (body, canopy, carbon aero, wheels, rims, and stripes) with subtle emissive rim contrast
+ * and clean depth sorting so two overlapping ghost cars remain 100% visible simultaneously.
+ */
+export function setCarRigGhostMode(
+  rig: GtCarRig,
+  isGhost: boolean,
+  opacity = 0.48,
+  renderOrderBase = 10,
+): void {
+  if (rig.isGhostActive === isGhost && (!isGhost || Math.abs(rig.bodyMaterial.opacity - opacity) < 0.01)) {
+    return;
+  }
+  rig.isGhostActive = isGhost;
+
+  const glow = new Color(rig.baseHexColor);
+  for (const mat of rig.shellMaterials) {
+    mat.transparent = isGhost;
+    mat.opacity = isGhost ? opacity : 1.0;
+    mat.depthWrite = !isGhost;
+    if (mat === rig.bodyMaterial) {
+      mat.emissive.copy(isGhost ? glow : new Color("#000000"));
+      mat.emissiveIntensity = isGhost ? 0.34 : 0.0;
+    } else {
+      mat.emissive.copy(isGhost ? glow : new Color("#000000"));
+      mat.emissiveIntensity = isGhost ? 0.14 : 0.0;
+    }
+    mat.needsUpdate = true;
+  }
+
+  for (const mat of rig.accentMaterials) {
+    mat.transparent = isGhost;
+    mat.opacity = isGhost ? Math.min(0.84, opacity + 0.24) : 1.0;
+    mat.depthWrite = !isGhost;
+    mat.needsUpdate = true;
+  }
+
+  rig.shadowMaterial.opacity = isGhost ? 0.22 : 0.65;
+  rig.shadowMaterial.depthWrite = false;
+
+  rig.group.traverse((obj) => {
+    if (obj instanceof Mesh) {
+      obj.renderOrder = isGhost ? renderOrderBase : 0;
+    }
+  });
 }
 
 export function applyPoseToCarRig(rig: GtCarRig, pose: CarPose3D, isRef = false): void {
@@ -774,6 +832,9 @@ export function buildTrackWorldGroup(params: BuildTrackWorldParams): BuiltTrackW
   const lineMat = new MeshBasicMaterial({
     vertexColors: true,
     side: DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
   disposables.push(targetLineGeo, refLineGeo, lineMat);
 

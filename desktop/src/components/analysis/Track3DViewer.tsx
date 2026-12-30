@@ -35,6 +35,7 @@ import {
   LAYER_WORLD,
   type LineColorMode3D,
   positionCameraForPose,
+  setCarRigGhostMode,
   stepCameraFollowHeading,
   type SyncAxis3D,
   type ViewportSplit3D,
@@ -298,8 +299,8 @@ export const Track3DViewer = memo(function Track3DViewer({
       st.renderer.setScissorTest(true);
 
       if (split === "dual") {
-        st.refCar.bodyMaterial.transparent = false;
-        st.refCar.bodyMaterial.opacity = 1.0;
+        setCarRigGhostMode(st.targetCar, false);
+        setCarRigGhostMode(st.refCar, false);
 
         const halfW = Math.max(1, Math.floor(width / 2));
         const rightW = Math.max(1, width - halfW);
@@ -344,8 +345,8 @@ export const Track3DViewer = memo(function Track3DViewer({
         st.renderer.setScissor(halfW, 0, rightW, height);
         st.renderer.render(st.scene, st.camRef);
       } else {
-        st.refCar.bodyMaterial.transparent = true;
-        st.refCar.bodyMaterial.opacity = 0.62;
+        setCarRigGhostMode(st.refCar, true, 0.46, 11);
+        setCarRigGhostMode(st.targetCar, true, 0.52, 12);
 
         st.camTarget.aspect = width / height;
         st.camTarget.updateProjectionMatrix();
@@ -646,7 +647,7 @@ export const Track3DViewer = memo(function Track3DViewer({
             className="fda-input min-h-7 w-auto py-0.5 pr-6 text-xs"
           >
             <option value="dual">Vista: Doble</option>
-            <option value="ghost">Vista: Fantasma (1 pista)</option>
+            <option value="ghost">Vista: Ambos Fantasmas (1 pista)</option>
           </select>
 
           <select

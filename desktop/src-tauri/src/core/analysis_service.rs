@@ -1,4 +1,7 @@
-//! Telemetry analysis service: sessions, `.fdalap` export/import, active references, and Theoretical Best comparison.
+//! Telemetry analysis & historical Car/Track hub service: grouped records, setup validation & value diff,
+//! `.fdalap` export/import, active references, and Theoretical Best comparison.
+
+use std::collections::BTreeMap;
 
 use uuid::Uuid;
 
@@ -8,21 +11,208 @@ use crate::analysis::reference_io::{
     check_compatibility, list_ac_setup_files, parse_fdalap, serialize_fdalap,
     ReferenceLapCompatibility, TargetLapCompatibility, FDALAP_FORMAT_VERSION,
 };
+use crate::analysis::setup_validator::{
+    compare_setup_parameters, discover_ac_setup_catalog_in_docs, resolve_active_car_setup,
+};
 use crate::analysis::theoretical_best::{
     build_theoretical_summary, synthesize_theoretical_best,
 };
-use crate::analysis::track_geometry::resolve_track_ribbon_and_backfill_elevation;
+use crate::analysis::track_geometry::{
+    calibrate_and_project_track_ribbon, load_disk_track_ribbon,
+};
 use crate::core::errors::DomainError;
 use crate::core::models::{
-    now_ms, AcSetupFileInfo, CompatibilityReport, FdaLapFile, LapComparisonResult,
-    ReferenceLapRecord, SessionRecord, SetupCompatibility, StoredLapRecord,
+    now_ms, AcSetupFileInfo, CarTrackGroupSummary, CarTrackOverview, CompatibilityReport,
+    FdaLapFile, LapComparisonResult, ReferenceLapRecord, ResolvedActiveSetup, SessionRecord,
+    SetupCompatibility, SetupDiffReport, SetupSourceKind, StoredLapRecord,
 };
 use crate::core::runtime::EngineerRuntime;
 use crate::core::shared_state::ActiveReferenceTrace;
+use crate::simulators::assetto_corsa::car_data::resolve_ac_documents_dir;
 
 impl EngineerRuntime {
     pub fn list_sessions(&self, limit: usize) -> Vec<SessionRecord> {
-        self.session_store.list_sessions(limit.clamp(1, 100))
+        self.session_store.list_sessions(limit.clamp(1, 200))
+    }
+
+    pub fn list_car_track_groups(&self) -> Vec<CarTrackGroupSummary> {
+        let driver = self.get_settings().driver_name;
+        self.session_store.list_car_track_groups(&driver)
+    }
+
+    pub fn get_car_track_overview(
+        &self,
+        car_model: &str,
+        track_name: &str,
+        track_config: &str,
+        session_kind_filter: &str,
+    ) -> Result<CarTrackOverview, DomainError> {
+        let driver = self.get_settings().driver_name;
+        let detected_info =
+            resolve_active_car_setup(car_model, track_name, 0).map(|res| AcSetupFileInfo {
+                name: res.setup_name,
+                path: res.matched_file_path.unwrap_or_default(),
+                sha256_hash: res.chassis_hash.clone(),
+                scope: res.source.as_str().to_lowercase(),
+                chassis_hash: res.chassis_hash,
+                trim_hash: res.trim_hash,
+                parameter_count: res.parameters.len(),
+                modified_at_ms: now_ms(),
+            });
+        self.session_store.get_car_track_overview(
+            car_model,
+            track_name,
+            track_config,
+            session_kind_filter,
+            &driver,
+            detected_info,
+        )
+    }
+
+    pub fn pin_car_track_base_setup(
+        &self,
+        car_model: &str,
+        track_name: &str,
+        track_config: &str,
+        chassis_hash: Option<&str>,
+    ) -> Result<(), DomainError> {
+        self.session_store
+            .set_pinned_base_setup(car_model, track_name, track_config, chassis_hash)
+    }
+
+    pub fn assign_session_setup(
+        &self,
+        session_id: i64,
+        car_model: &str,
+        track_name: &str,
+        setup_hash: Option<&str>,
+        custom_name: Option<&str>,
+    ) -> Result<(), DomainError> {
+        let resolved = self.resolve_setup_by_hash_or_label(
+            car_model,
+            track_name,
+            setup_hash,
+            custom_name,
+        )?;
+        self.session_store
+            .assign_session_setup_override(session_id, &resolved)?;
+        if self.session_store.active_session_id() == Some(session_id) {
+            if let Ok(mut guard) = self.shared.write() {
+                guard.active_setup = Some(resolved);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn compare_setups_diff(
+        &self,
+        car_model: &str,
+        track_name: &str,
+        left_chassis_hash: &str,
+        right_chassis_hash: &str,
+    ) -> Result<SetupDiffReport, DomainError> {
+        let (left_name, left_params) =
+            self.lookup_setup_params(car_model, track_name, left_chassis_hash)?;
+        let (right_name, right_params) =
+            self.lookup_setup_params(car_model, track_name, right_chassis_hash)?;
+        let ac_dir = self.get_settings().ac_install_dir;
+        Ok(compare_setup_parameters(
+            &ac_dir,
+            car_model,
+            &left_name,
+            &left_params,
+            &right_name,
+            &right_params,
+        ))
+    }
+
+    fn lookup_setup_params(
+        &self,
+        car_model: &str,
+        track_name: &str,
+        chassis_hash: &str,
+    ) -> Result<(String, BTreeMap<String, String>), DomainError> {
+        if let Some(found) = self.session_store.get_setup_snapshot_params(chassis_hash) {
+            return Ok(found);
+        }
+        if let Some(ac_docs) = resolve_ac_documents_dir() {
+            let catalog = discover_ac_setup_catalog_in_docs(&ac_docs, car_model, track_name);
+            if let Some((info, parsed)) = catalog
+                .into_iter()
+                .find(|(i, _)| i.chassis_hash == chassis_hash || i.sha256_hash == chassis_hash)
+            {
+                return Ok((info.name, parsed.parameters));
+            }
+        }
+        Err(DomainError::Storage(
+            "No se encontraron los parámetros .ini detallados para uno de los setups seleccionados."
+                .into(),
+        ))
+    }
+
+    fn resolve_setup_by_hash_or_label(
+        &self,
+        car_model: &str,
+        track_name: &str,
+        setup_hash: Option<&str>,
+        custom_name: Option<&str>,
+    ) -> Result<ResolvedActiveSetup, DomainError> {
+        if let Some(hash) = setup_hash.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(ac_docs) = resolve_ac_documents_dir() {
+                let catalog = discover_ac_setup_catalog_in_docs(&ac_docs, car_model, track_name);
+                if let Some((info, parsed)) = catalog
+                    .into_iter()
+                    .find(|(i, _)| i.chassis_hash == hash || i.sha256_hash == hash)
+                {
+                    let label = custom_name
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&info.name)
+                        .to_string();
+                    return Ok(ResolvedActiveSetup {
+                        setup_name: label,
+                        source: SetupSourceKind::ManualOverride,
+                        chassis_hash: parsed.chassis_hash,
+                        trim_hash: parsed.trim_hash,
+                        matched_file_path: Some(info.path),
+                        parameters: parsed.parameters,
+                    });
+                }
+            }
+            if let Some((stored_name, params)) = self.session_store.get_setup_snapshot_params(hash)
+            {
+                let label = custom_name
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&stored_name)
+                    .to_string();
+                return Ok(ResolvedActiveSetup {
+                    setup_name: label,
+                    source: SetupSourceKind::ManualOverride,
+                    chassis_hash: hash.to_string(),
+                    trim_hash: hash.to_string(),
+                    matched_file_path: None,
+                    parameters: params,
+                });
+            }
+        }
+
+        let label = custom_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DomainError::Configuration("Selecciona un setup o escribe una etiqueta.".into()))?;
+        let synthetic_hash = format!(
+            "manual_{}",
+            &crate::analysis::reference_io::sha256_hex(label.to_lowercase().as_bytes())[..20]
+        );
+        Ok(ResolvedActiveSetup {
+            setup_name: label.to_string(),
+            source: SetupSourceKind::ManualOverride,
+            chassis_hash: synthetic_hash.clone(),
+            trim_hash: synthetic_hash,
+            matched_file_path: None,
+            parameters: BTreeMap::new(),
+        })
     }
 
     pub fn list_session_laps(&self, session_id: i64) -> Vec<StoredLapRecord> {
@@ -46,7 +236,7 @@ impl EngineerRuntime {
     ) -> Result<String, DomainError> {
         let driver = self.get_settings().driver_name;
         let (record, trace) = self.session_store.get_lap_with_trace(lap_id, &driver)?;
-        let (road_temp_c, surface_grip) = self
+        let live_env = self
             .shared
             .read()
             .ok()
@@ -56,11 +246,30 @@ impl EngineerRuntime {
                     .map(|t| (t.environment.road_temp_c, t.environment.surface_grip))
             })
             .unwrap_or((None, None));
-        let clean_setup_name = if setup_name.trim().is_empty() {
-            "Setup sin etiqueta".to_string()
-        } else {
+        let road_temp_c = record.road_temp_c.or(live_env.0);
+        let surface_grip = live_env.1;
+
+        let effective_hash = setup_hash
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| record.setup_chassis_hash.clone());
+        let effective_trim = record.setup_trim_hash.clone();
+        let setup_parameters = effective_hash
+            .as_deref()
+            .and_then(|h| {
+                self.lookup_setup_params(&record.car_model, &record.track_name, h)
+                    .ok()
+                    .map(|(_, p)| p)
+            })
+            .unwrap_or_default();
+
+        let clean_setup_name = if !setup_name.trim().is_empty() {
             setup_name.trim().to_string()
+        } else {
+            record
+                .setup_name
+                .unwrap_or_else(|| "Setup sin etiqueta".to_string())
         };
+
         let file = FdaLapFile {
             format_version: FDALAP_FORMAT_VERSION,
             driver_name: driver,
@@ -72,7 +281,9 @@ impl EngineerRuntime {
             road_temp_c,
             surface_grip,
             setup_name: clean_setup_name,
-            setup_hash,
+            setup_hash: effective_hash,
+            setup_trim_hash: effective_trim,
+            setup_parameters,
             track_length_m: record.track_length_m,
             exported_at_ms: now_ms(),
             trace,
@@ -80,7 +291,10 @@ impl EngineerRuntime {
         serialize_fdalap(&file)
     }
 
-    pub fn import_reference_fdalap(&self, json_text: &str) -> Result<ReferenceLapRecord, DomainError> {
+    pub fn import_reference_fdalap(
+        &self,
+        json_text: &str,
+    ) -> Result<ReferenceLapRecord, DomainError> {
         let parsed = parse_fdalap(json_text)?;
         let record = ReferenceLapRecord {
             id: Uuid::new_v4().to_string()[..12].to_string(),
@@ -94,10 +308,15 @@ impl EngineerRuntime {
             surface_grip: parsed.surface_grip,
             setup_name: parsed.setup_name,
             setup_hash: parsed.setup_hash,
+            setup_trim_hash: parsed.setup_trim_hash,
             track_length_m: parsed.track_length_m,
             imported_at_ms: now_ms(),
         };
-        self.session_store.save_reference_lap(&record, &parsed.trace)?;
+        self.session_store.save_reference_lap_with_params(
+            &record,
+            &parsed.trace,
+            &parsed.setup_parameters,
+        )?;
         Ok(record)
     }
 
@@ -146,38 +365,36 @@ impl EngineerRuntime {
             .session_store
             .get_lap_with_trace(target_lap_id, &driver)?;
 
-        let session_source_mode = self
-            .session_store
-            .get_session_source_mode(target_rec.session_id);
+        let effective_target_hash = target_setup_hash
+            .filter(|s| !s.trim().is_empty())
+            .or(target_rec.setup_chassis_hash.as_deref());
 
+        let hist_candidates = self.session_store.list_valid_laps_with_traces_for_car_track(
+            &target_rec.car_model,
+            &target_rec.track_name,
+            &target_rec.track_config,
+            &driver,
+            40,
+        );
         let session_candidates = self.session_store.list_valid_laps_with_traces_for_session(
             target_rec.session_id,
             &driver,
             30,
         );
-        let (theo_scope_label, theo_synthesized) = if session_candidates.len() >= 2 {
-            let count = session_candidates.len();
+        let (theo_scope_label, theo_synthesized) = if hist_candidates.len() >= 2 {
+            let count = hist_candidates.len();
             (
-                format!("{count} vueltas limpias · Sesión actual"),
-                synthesize_theoretical_best(&session_candidates),
+                format!("{count} vueltas limpias · Histórico coche/circuito"),
+                synthesize_theoretical_best(&hist_candidates),
             )
         } else {
-            let hist_candidates =
-                self.session_store.list_valid_laps_with_traces_for_car_track(
-                    &target_rec.car_model,
-                    &target_rec.track_name,
-                    &target_rec.track_config,
-                    session_source_mode.as_deref(),
-                    &driver,
-                    30,
-                );
-            let count = hist_candidates.len();
+            let count = session_candidates.len();
             let label = if count >= 2 {
-                format!("{count} vueltas limpias · Histórico coche/circuito")
+                format!("{count} vueltas limpias · Sesión actual")
             } else {
                 "1 vuelta limpia registrada".to_string()
             };
-            (label, synthesize_theoretical_best(&hist_candidates))
+            (label, synthesize_theoretical_best(&session_candidates))
         };
 
         let (ref_label, ref_lap_ms, ref_track_len, ref_trace, compatibility) = match ref_kind {
@@ -211,8 +428,9 @@ impl EngineerRuntime {
                         track_name: &target_rec.track_name,
                         track_config: &target_rec.track_config,
                         compound: &target_rec.tyre_compound,
-                        setup_hash: target_setup_hash,
-                        road_temp_c: None,
+                        setup_hash: effective_target_hash,
+                        setup_trim_hash: target_rec.setup_trim_hash.as_deref(),
+                        road_temp_c: target_rec.road_temp_c,
                     },
                     &ReferenceLapCompatibility {
                         car_model: &rec.car_model,
@@ -221,6 +439,7 @@ impl EngineerRuntime {
                         compound: &rec.tyre_compound,
                         setup_name: &rec.setup_name,
                         setup_hash: rec.setup_hash.as_deref(),
+                        setup_trim_hash: rec.setup_trim_hash.as_deref(),
                         road_temp_c: rec.road_temp_c,
                     },
                 );
@@ -237,13 +456,33 @@ impl EngineerRuntime {
                     DomainError::Storage("Selecciona una vuelta para comparar.".into())
                 })?;
                 let (rec, trace) = self.session_store.get_lap_with_trace(id, &driver)?;
-                let compat = CompatibilityReport {
-                    status: SetupCompatibility::SameCarTrackSetupUnverified,
-                    headline: format!("Comparación interna · Vuelta {}", rec.lap_number),
-                    notices: Vec::new(),
-                };
+                let ref_setup_label = rec
+                    .setup_name
+                    .clone()
+                    .unwrap_or_else(|| format!("Vuelta {}", rec.lap_number));
+                let compat = check_compatibility(
+                    &TargetLapCompatibility {
+                        car_model: &target_rec.car_model,
+                        track_name: &target_rec.track_name,
+                        track_config: &target_rec.track_config,
+                        compound: &target_rec.tyre_compound,
+                        setup_hash: effective_target_hash,
+                        setup_trim_hash: target_rec.setup_trim_hash.as_deref(),
+                        road_temp_c: target_rec.road_temp_c,
+                    },
+                    &ReferenceLapCompatibility {
+                        car_model: &rec.car_model,
+                        track_name: &rec.track_name,
+                        track_config: &rec.track_config,
+                        compound: &rec.tyre_compound,
+                        setup_name: &ref_setup_label,
+                        setup_hash: rec.setup_chassis_hash.as_deref(),
+                        setup_trim_hash: rec.setup_trim_hash.as_deref(),
+                        road_temp_c: rec.road_temp_c,
+                    },
+                );
                 (
-                    format!("Vuelta {} (local)", rec.lap_number),
+                    format!("Vuelta {} ({})", rec.lap_number, ref_setup_label),
                     rec.lap_time_ms,
                     rec.track_length_m,
                     trace,
@@ -253,31 +492,43 @@ impl EngineerRuntime {
             _ => {
                 let best = self
                     .session_store
-                    .get_best_lap_for_car_track_in_mode(
+                    .get_best_lap_for_car_track(
                         &target_rec.car_model,
                         &target_rec.track_name,
                         &target_rec.track_config,
-                        session_source_mode.as_deref(),
                         &driver,
                     )
-                    .or_else(|| {
-                        self.session_store.get_best_lap_for_car_track(
-                            &target_rec.car_model,
-                            &target_rec.track_name,
-                            &target_rec.track_config,
-                            &driver,
-                        )
-                    })
                     .ok_or_else(|| {
                         DomainError::Storage(
                             "No hay una vuelta rápida con trazada guardada para este coche y circuito.".into(),
                         )
                     })?;
-                let compat = CompatibilityReport {
-                    status: SetupCompatibility::ExactSetupMatch,
-                    headline: "Mejor vuelta histórica propia".to_string(),
-                    notices: Vec::new(),
-                };
+                let best_setup_label = best
+                    .0
+                    .setup_name
+                    .clone()
+                    .unwrap_or_else(|| format!("Vta {}", best.0.lap_number));
+                let compat = check_compatibility(
+                    &TargetLapCompatibility {
+                        car_model: &target_rec.car_model,
+                        track_name: &target_rec.track_name,
+                        track_config: &target_rec.track_config,
+                        compound: &target_rec.tyre_compound,
+                        setup_hash: effective_target_hash,
+                        setup_trim_hash: target_rec.setup_trim_hash.as_deref(),
+                        road_temp_c: target_rec.road_temp_c,
+                    },
+                    &ReferenceLapCompatibility {
+                        car_model: &best.0.car_model,
+                        track_name: &best.0.track_name,
+                        track_config: &best.0.track_config,
+                        compound: &best.0.tyre_compound,
+                        setup_name: &best_setup_label,
+                        setup_hash: best.0.setup_chassis_hash.as_deref(),
+                        setup_trim_hash: best.0.setup_trim_hash.as_deref(),
+                        road_temp_c: best.0.road_temp_c,
+                    },
+                );
                 (
                     format!("Récord personal (Vta {})", best.0.lap_number),
                     best.0.lap_time_ms,
@@ -322,11 +573,32 @@ impl EngineerRuntime {
         );
 
         let ac_dir = self.get_settings().ac_install_dir;
-        comparison.track_ribbon = resolve_track_ribbon_and_backfill_elevation(
-            &ac_dir,
+        let disk_or_cached_ribbon =
+            load_disk_track_ribbon(&ac_dir, &target_rec.track_name, &target_rec.track_config)
+                .inspect(|ribbon| {
+                    self.session_store.save_cached_track_ribbon(
+                        &target_rec.track_name,
+                        &target_rec.track_config,
+                        "FAST_LANE_AI",
+                        ribbon,
+                    );
+                })
+                .or_else(|| {
+                    self.session_store.get_cached_track_ribbon(
+                        &target_rec.track_name,
+                        &target_rec.track_config,
+                    )
+                });
+        let extra_track_traces = self.session_store.list_traces_for_track(
             &target_rec.track_name,
             &target_rec.track_config,
+            24,
+        );
+        comparison.track_ribbon = calibrate_and_project_track_ribbon(
+            disk_or_cached_ribbon.as_deref(),
             &mut comparison.bins,
+            &extra_track_traces,
+            comparison.track_length_m,
         );
         Ok(comparison)
     }

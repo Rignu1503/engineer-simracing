@@ -279,7 +279,7 @@ pub fn map_ac_snapshot_to_frame(raw: &RawAcSnapshot, timestamp_ms: i64) -> Telem
         current_lap_ms: g.i_current_time.max(0),
         last_lap_ms: g.i_last_time.max(0),
         best_lap_ms: g.i_best_time.max(0),
-        normalized_spline_pos: round_to(g.normalized_car_position, 4),
+        normalized_spline_pos: round_to(g.normalized_car_position, 6),
         is_in_pit: g.is_in_pit != 0,
         is_in_pit_lane: g.is_in_pit_lane != 0,
         pit_window_start: s.pit_window_start,
@@ -292,9 +292,9 @@ pub fn map_ac_snapshot_to_frame(raw: &RawAcSnapshot, timestamp_ms: i64) -> Telem
         acc_g_lat: round_to(p.acc_g[0], 3),
         acc_g_lon: round_to(p.acc_g[2], 3),
         wheel_slip: to_wheel_quad(p.wheel_slip),
-        car_pos_x: round_to(g.car_coordinates[0], 2),
-        car_pos_y: round_to(g.car_coordinates[1], 2),
-        car_pos_z: round_to(g.car_coordinates[2], 2),
+        car_pos_x: round_to(g.car_coordinates[0], 3),
+        car_pos_y: round_to(g.car_coordinates[1], 3),
+        car_pos_z: round_to(g.car_coordinates[2], 3),
         track_length_m: round_to(s.track_spline_length.max(0.0), 1),
     }
 }

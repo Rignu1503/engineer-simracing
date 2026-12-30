@@ -28,7 +28,11 @@ export function DiagnosticsPanelSection({
     }
     if (filter === "voice") {
       return reversed.filter(
-        (e) => e.subsystem.startsWith("VOICE") || e.subsystem === "INTENT_NLU",
+        (e) =>
+          e.subsystem.startsWith("VOICE") ||
+          e.subsystem === "INTENT_NLU" ||
+          e.subsystem === "AI_LLM" ||
+          e.subsystem === "DIALOGUES",
       );
     }
     return reversed;
@@ -85,6 +89,36 @@ export function DiagnosticsPanelSection({
             }`}
           >
             {diagnostics?.whisper_server_warm ? "Warm en RAM (<350 ms)" : "Bajo demanda / CLI"}
+          </span>
+        </div>
+        <div>
+          <span className="block text-[10px] text-[var(--text-muted)]">IA Local (Qwen2.5)</span>
+          <span
+            className={`font-mono font-semibold ${
+              diagnostics?.llm_server_warm
+                ? "text-[#10b981]"
+                : diagnostics?.llm_enabled
+                  ? "text-[#f59e0b]"
+                  : "text-[#a8a8a8]"
+            }`}
+          >
+            {diagnostics?.llm_server_warm
+              ? `Warm en RAM${
+                  diagnostics.llm_last_latency_ms != null
+                    ? ` (${diagnostics.llm_last_latency_ms} ms)`
+                    : ""
+                }`
+              : diagnostics?.llm_enabled
+                ? "Activada (sin warm)"
+                : "Apagada · 0 MB RAM"}
+          </span>
+        </div>
+        <div>
+          <span className="block text-[10px] text-[var(--text-muted)]">Diálogos JSON</span>
+          <span className="font-mono font-semibold text-white">
+            {diagnostics?.dialogue_catalog_variants != null
+              ? `${diagnostics.dialogue_catalog_variants} variantes`
+              : "Catálogo base"}
           </span>
         </div>
         <div className="col-span-2">

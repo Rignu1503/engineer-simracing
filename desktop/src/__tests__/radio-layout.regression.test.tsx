@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App";
 import { RadioPanel } from "../components/RadioPanel";
 import { useEngineerStore } from "../state/useEngineerStore";
 import type { RadioMessage } from "../types/engineer";
@@ -106,5 +107,36 @@ describe("RadioPanel 1280x720 layout & scroll containment regressions", () => {
     const hasIncompatibleMinHeights =
       panel.className.includes("lg:min-h-[160px]") && feed.className.includes("min-h-[100px]");
     expect(hasIncompatibleMinHeights).toBe(false);
+  });
+
+  it("enables vertical scrolling on the main En Pista page and independent scrolling inside chat feed and phrases popover", () => {
+    const { container } = render(<App />);
+
+    // Root wrapper must allow vertical scrolling on the main page (never lock lg:overflow-hidden)
+    const rootWrapper = container.firstElementChild as HTMLElement;
+    expect(rootWrapper).not.toBeNull();
+    expect(rootWrapper.className).not.toContain("overflow-hidden");
+
+    // Chat feed has dedicated internal vertical scroll while keeping input & quick chips visible
+    const chatFeed = screen.getByTestId("radio-chat-feed");
+    expect(chatFeed.className).toContain("overflow-y-auto");
+    expect(screen.getByLabelText("Instrucción para el ingeniero")).toBeTruthy();
+
+    // IA toggle button never wraps onto two lines
+    const llmBtn = screen.getByTestId("radio-llm-toggle-btn");
+    expect(llmBtn.className).toContain("whitespace-nowrap");
+
+    // Opening '?' phrases popover floats over the feed with its own internal vertical scroll
+    fireEvent.click(
+      screen.getByRole("button", { name: "Ver oraciones disponibles para el ingeniero" }),
+    );
+    const popover = screen.getByTestId("voice-commands-popover");
+    expect(popover.className).toContain("absolute");
+    expect(popover.className).toContain("inset-0");
+    const popoverScroll = screen.getByTestId("voice-commands-scroll");
+    expect(popoverScroll.className).toContain("overflow-y-auto");
+
+    // Input box remains mounted and accessible while popover is open
+    expect(screen.getByLabelText("Instrucción para el ingeniero")).toBeTruthy();
   });
 });

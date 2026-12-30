@@ -58,6 +58,8 @@ function compatibilityBadge(status: SetupCompatibility) {
   switch (status) {
     case "EXACT_SETUP_MATCH":
       return "border-[#10B981]/40 bg-[#10B981]/10 text-[#10B981]";
+    case "SAME_CHASSIS_TRIM_MODIFIED":
+      return "border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[#7DD3FC]";
     case "SAME_CAR_TRACK_SETUP_UNVERIFIED":
       return "border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#F59E0B]";
     case "DIFFERENT_SETUP":
@@ -129,6 +131,7 @@ export const AnalysisControlHeader = memo(function AnalysisControlHeader({
               <option key={s.id} value={s.id}>
                 {s.car_model} · {formatTrackName(s.track_name)} ·{" "}
                 {formatSessionLabel(s.session_type)} ({s.lap_count} vtas)
+                {s.setup_name ? ` · [${s.setup_name}]` : ""}
               </option>
             ))}
           </select>
@@ -146,7 +149,15 @@ export const AnalysisControlHeader = memo(function AnalysisControlHeader({
               onSelectLapId(e.target.value ? Number(e.target.value) : null)
             }
           >
-            {traceLaps.length === 0 ? <option value="">Sin trazadas</option> : null}
+            {traceLaps.length === 0 && selectedLapId === null ? (
+              <option value="">Sin trazadas</option>
+            ) : null}
+            {selectedLapId !== null &&
+            !traceLaps.some((l) => l.id === selectedLapId) ? (
+              <option value={selectedLapId}>
+                Vta histórica #{selectedLapId}
+              </option>
+            ) : null}
             {traceLaps.map((l) => (
               <option key={l.id} value={l.id}>
                 Vta {l.lap_number} · {formatLapTime(l.lap_time_ms)}
@@ -181,6 +192,13 @@ export const AnalysisControlHeader = memo(function AnalysisControlHeader({
               <option value="theoretical">
                 Mejor teórico (óptimo por segmentos)
               </option>
+              {refMode === "lap" &&
+              selectedRefLapId !== null &&
+              !traceLaps.some((l) => l.id === selectedRefLapId) ? (
+                <option value={`lap:${selectedRefLapId}`}>
+                  Setup Base · Vta #{selectedRefLapId}
+                </option>
+              ) : null}
               {traceLaps.map((l) => (
                 <option key={`lap:${l.id}`} value={`lap:${l.id}`}>
                   Local · Vta {l.lap_number} ({formatLapTime(l.lap_time_ms)})
@@ -221,11 +239,14 @@ export const AnalysisControlHeader = memo(function AnalysisControlHeader({
               onChange={(e) => onSelectSetupHash(e.target.value)}
             >
               <option value="">Sin verificar</option>
-              {setupFiles.map((f) => (
-                <option key={f.sha256_hash} value={f.sha256_hash}>
-                  {f.name}
-                </option>
-              ))}
+              {setupFiles.map((f) => {
+                const hashVal = f.chassis_hash ?? f.sha256_hash;
+                return (
+                  <option key={`${f.path}-${hashVal}`} value={hashVal}>
+                    {f.name}
+                  </option>
+                );
+              })}
             </select>
           ) : (
             <input

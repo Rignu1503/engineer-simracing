@@ -3,7 +3,18 @@ import {
   distanceForElapsedTime,
   samplePoseAtDistance,
 } from "../components/analysis/pose3dSampler";
+import {
+  buildSmoothSvgSplinePath,
+  buildTrackSurfacePolygonPath,
+  sample2DRacingLineAtDistance,
+} from "../components/analysis/racingLineSpline";
 import { compute3DRoadsideSigns } from "../components/analysis/roadsideSigns3d";
+import {
+  createGtCarRig,
+  LAYER_REF,
+  LAYER_TARGET,
+  setCarRigGhostMode,
+} from "../components/analysis/track3dSceneBuilder";
 import {
   build2DProjector,
   buildTrackSegments2D,
@@ -220,5 +231,68 @@ describe("2D & 3D Track Geometry, Segment Bounding Frames, and Roadside Signage 
     const distAtHalfTime = distanceForElapsedTime(bins, 9800, 20000, "target");
     expect(distAtHalfTime).toBeGreaterThan(350);
     expect(distAtHalfTime).toBeLessThan(430);
+  });
+
+  it("computes smooth Catmull-Rom racing splines, calibrated lateral offsets, and dual Three.js ghost rigs", () => {
+    const bins = buildOvalBins();
+    // At bin 0 (theta = 0, moving +Z), +X is pure lateral: widen by 12.5m to verify envelope expansion
+    bins[0].target_x += 12.5;
+    const ribbon = ensureTrackRibbon(bins);
+    const width0 = Math.hypot(
+      ribbon[0].right_x - ribbon[0].left_x,
+      ribbon[0].right_z - ribbon[0].left_z,
+    );
+    expect(width0).toBeGreaterThan(14.5);
+
+    const sampled = sample2DRacingLineAtDistance(bins, 0);
+    expect(sampled).not.toBeNull();
+    expect(sampled!.totalGapM).toBeGreaterThan(8.0);
+    expect(Math.abs(sampled!.lateralDiffM)).toBeGreaterThan(1.0);
+
+    const spline = buildSmoothSvgSplinePath(
+      [
+        { px: 10, py: 20 },
+        { px: 40, py: 25 },
+        { px: 75, py: 60 },
+        { px: 110, py: 90 },
+      ],
+      false,
+    );
+    expect(spline).toContain("C");
+
+    const surface = buildTrackSurfacePolygonPath(
+      [
+        { px: 0, py: 0 },
+        { px: 50, py: 0 },
+        { px: 100, py: 10 },
+      ],
+      [
+        { px: 0, py: 20 },
+        { px: 50, py: 20 },
+        { px: 100, py: 30 },
+      ],
+      false,
+    );
+    expect(surface).toContain("Z");
+
+    // Verify full-rig ghost hologram materials on both Three.js GT3 cars
+    const targetRig = createGtCarRig("#F97316", LAYER_TARGET);
+    const refRig = createGtCarRig("#38BDF8", LAYER_REF);
+    setCarRigGhostMode(targetRig, true, 0.5, 12);
+    setCarRigGhostMode(refRig, true, 0.47, 11);
+
+    expect(targetRig.isGhostActive).toBe(true);
+    expect(refRig.isGhostActive).toBe(true);
+    expect(targetRig.bodyMaterial.transparent).toBe(true);
+    expect(targetRig.bodyMaterial.depthWrite).toBe(false);
+    expect(targetRig.bodyMaterial.opacity).toBeCloseTo(0.5, 2);
+    expect(refRig.bodyMaterial.transparent).toBe(true);
+    expect(refRig.bodyMaterial.opacity).toBeCloseTo(0.47, 2);
+
+    // Restoring opaque mode resets transparency & depthWrite cleanly
+    setCarRigGhostMode(targetRig, false);
+    expect(targetRig.bodyMaterial.transparent).toBe(false);
+    expect(targetRig.bodyMaterial.depthWrite).toBe(true);
+    expect(targetRig.bodyMaterial.opacity).toBe(1.0);
   });
 });

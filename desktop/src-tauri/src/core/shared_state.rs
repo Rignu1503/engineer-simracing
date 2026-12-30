@@ -6,13 +6,15 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Emitter};
 
+use crate::ai::conversation_memory::ConversationMemory;
 use crate::core::models::{
     AppSettings, ConnectionState, DataQuality, DetectedCorner, EngineerStateSnapshot,
-    FuelStrategySnapshot, LiveCornerFeedback, PaceAnalysis, RadioMessage,
-    SimulatorCapabilitiesSnapshot, SourceMode, TelemetryFrame, TraceSample, TyreCompoundInfo,
-    VoiceStatus,
+    FuelStrategySnapshot, LiveCornerFeedback, PaceAnalysis, RaceRulesConfig, RadioMessage,
+    ResolvedActiveSetup, SimulatorCapabilitiesSnapshot, SourceMode, TelemetryFrame,
+    TrackPitProfile, TraceSample, TyreCompoundInfo, VoiceStatus,
 };
 use crate::pitstop::coordinator::PitStopCoordinator;
+use crate::storage::strategy_repo::HistoricalCompoundLapRow;
 use crate::telemetry::processor::TelemetryProcessor;
 use crate::telemetry::trace_recorder::LapTraceRecorder;
 
@@ -30,9 +32,7 @@ pub(crate) struct ActiveReferenceTrace {
 
 pub(crate) struct SharedState {
     pub settings: AppSettings,
-    pub active_source: String,
     pub connection_state: ConnectionState,
-    pub source_mode: SourceMode,
     pub capabilities: SimulatorCapabilitiesSnapshot,
     pub telemetry: Option<TelemetryFrame>,
     pub pace: PaceAnalysis,
@@ -42,6 +42,7 @@ pub(crate) struct SharedState {
     pub trace_recorder: LapTraceRecorder,
     pub active_reference: Option<ActiveReferenceTrace>,
     pub explicit_reference_id: Option<String>,
+    pub active_setup: Option<ResolvedActiveSetup>,
     pub last_completed_lap_id: Option<i64>,
     pub live_corner_feedback: Option<LiveCornerFeedback>,
     pub radio_log: VecDeque<RadioMessage>,
@@ -50,6 +51,11 @@ pub(crate) struct SharedState {
     pub compounds_source: DataQuality,
     pub last_discovered_car: String,
     pub voice_status: VoiceStatus,
+    pub conversation_memory: ConversationMemory,
+    pub active_race_rules: RaceRulesConfig,
+    pub pinned_strategy_id: Option<String>,
+    pub cached_compound_rows: Vec<HistoricalCompoundLapRow>,
+    pub cached_pit_profile: TrackPitProfile,
 }
 
 #[derive(Clone)]
@@ -83,24 +89,26 @@ impl PollWake {
     }
 }
 
-pub(crate) enum AdapterCommand {
-    Switch {
-        source: String,
-        reset_replay: bool,
-    },
-}
-
 pub(crate) fn build_snapshot_from_guard(guard: &SharedState) -> EngineerStateSnapshot {
+    let completed_laps = guard
+        .telemetry
+        .as_ref()
+        .map(|t| t.completed_laps)
+        .unwrap_or(0);
+    let mut voice = guard.voice_status.clone();
+    voice.radio_silence_label = guard.conversation_memory.silence_status_label(completed_laps);
+    voice.llm_active = guard.settings.llm_enabled;
+
     EngineerStateSnapshot {
         connection_state: guard.connection_state,
-        source_mode: guard.source_mode,
-        simulator_source: guard.active_source.clone(),
+        source_mode: SourceMode::Live,
+        simulator_source: "assetto_corsa".to_string(),
         capabilities: guard.capabilities.clone(),
         telemetry: guard.telemetry.clone(),
         pace: guard.pace.clone(),
         strategy: guard.strategy.clone(),
         pit_stop: guard.pit_coordinator.current_plan(),
-        voice: guard.voice_status.clone(),
+        voice,
         radio_log: guard.radio_log.iter().cloned().collect(),
         available_compounds: guard.available_compounds.clone(),
         compounds_source: guard.compounds_source,

@@ -1,5 +1,6 @@
-//! Lightweight bundled SQLite store persisting sessions, laps, 5m traces, references, pit stops, and radio logs.
+//! Lightweight bundled SQLite store persisting live sessions, laps, 5m traces, setups, references, and radio logs.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
@@ -9,110 +10,38 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::core::errors::DomainError;
 use crate::core::models::{
     now_ms, LapSummary, MessageCategory, PitStopPlan, RadioMessage, ReferenceLapRecord,
-    SessionRecord, StoredLapRecord, TraceSample,
+    ResolvedActiveSetup, SessionRecord, StoredLapRecord, TraceSample, TrackRibbonPoint,
 };
+use crate::storage::schema::initialize_and_migrate;
 
-const SCHEMA_SQL: &str = "
-CREATE TABLE IF NOT EXISTS sessions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    started_at_ms INTEGER NOT NULL,
-    simulator_name TEXT NOT NULL,
-    source_mode TEXT NOT NULL,
-    car_model TEXT NOT NULL,
-    track_name TEXT NOT NULL,
-    track_config TEXT NOT NULL DEFAULT '',
-    session_type TEXT NOT NULL
-);
+#[derive(Debug, Clone, Default)]
+pub struct SessionStartContext<'a> {
+    pub simulator_name: &'a str,
+    pub car_model: &'a str,
+    pub track_name: &'a str,
+    pub track_config: &'a str,
+    pub session_type: &'a str,
+    pub driver_name: &'a str,
+    pub air_temp_c: Option<f32>,
+    pub road_temp_c: Option<f32>,
+    pub surface_grip: Option<f32>,
+    pub setup: Option<&'a ResolvedActiveSetup>,
+}
 
-CREATE TABLE IF NOT EXISTS laps (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id INTEGER,
-    lap_number INTEGER NOT NULL,
-    lap_time_ms INTEGER NOT NULL,
-    fuel_start_liters REAL NOT NULL,
-    fuel_end_liters REAL NOT NULL,
-    fuel_used_liters REAL,
-    is_valid_for_fuel INTEGER NOT NULL,
-    is_valid_for_pace INTEGER NOT NULL,
-    is_in_lap INTEGER NOT NULL,
-    is_out_lap INTEGER NOT NULL,
-    tyre_compound TEXT NOT NULL,
-    avg_wear_pct REAL,
-    recorded_at_ms INTEGER NOT NULL
-);
+#[derive(Debug, Clone, Default)]
+pub struct LapRecordContext<'a> {
+    pub air_temp_c: Option<f32>,
+    pub road_temp_c: Option<f32>,
+    pub surface_grip: Option<f32>,
+    pub setup: Option<&'a ResolvedActiveSetup>,
+}
 
-CREATE TABLE IF NOT EXISTS lap_traces (
-    lap_id INTEGER PRIMARY KEY,
-    session_id INTEGER NOT NULL,
-    track_length_m REAL NOT NULL,
-    sample_count INTEGER NOT NULL,
-    trace_json TEXT NOT NULL,
-    FOREIGN KEY(lap_id) REFERENCES laps(id)
-);
-
-CREATE TABLE IF NOT EXISTS reference_laps (
-    id TEXT PRIMARY KEY,
-    driver_name TEXT NOT NULL,
-    car_model TEXT NOT NULL,
-    track_name TEXT NOT NULL,
-    track_config TEXT NOT NULL,
-    lap_time_ms INTEGER NOT NULL,
-    tyre_compound TEXT NOT NULL,
-    road_temp_c REAL,
-    surface_grip REAL,
-    setup_name TEXT NOT NULL,
-    setup_hash TEXT,
-    track_length_m REAL NOT NULL,
-    imported_at_ms INTEGER NOT NULL,
-    trace_json TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS pit_stops (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id INTEGER,
-    plan_id TEXT,
-    status TEXT NOT NULL,
-    execution_mode TEXT NOT NULL,
-    compound TEXT,
-    fuel_to_add_liters REAL NOT NULL,
-    target_lap INTEGER,
-    warnings_json TEXT NOT NULL,
-    updated_at_ms INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS radio_log (
-    id TEXT PRIMARY KEY,
-    session_id INTEGER,
-    timestamp_ms INTEGER NOT NULL,
-    category TEXT NOT NULL,
-    intent_type TEXT,
-    text TEXT NOT NULL,
-    origin TEXT NOT NULL
-);
-";
-
-const INDEXES_SQL: &str = "
-CREATE INDEX IF NOT EXISTS idx_sessions_started_at
-    ON sessions(started_at_ms DESC);
-CREATE INDEX IF NOT EXISTS idx_sessions_car_track_mode
-    ON sessions(lower(car_model), lower(track_name), lower(track_config), upper(source_mode));
-CREATE INDEX IF NOT EXISTS idx_laps_session_pace_time
-    ON laps(session_id, is_valid_for_pace, lap_time_ms);
-CREATE INDEX IF NOT EXISTS idx_lap_traces_session
-    ON lap_traces(session_id);
-CREATE INDEX IF NOT EXISTS idx_reference_laps_time
-    ON reference_laps(lap_time_ms ASC);
-CREATE INDEX IF NOT EXISTS idx_pit_stops_session_updated
-    ON pit_stops(session_id, updated_at_ms DESC);
-CREATE INDEX IF NOT EXISTS idx_radio_log_timestamp
-    ON radio_log(timestamp_ms DESC);
-";
-
-fn map_stored_lap_row(
+pub(crate) fn map_stored_lap_with_trace_row(
     r: &rusqlite::Row<'_>,
-    driver_name: &str,
+    fallback_driver: &str,
 ) -> rusqlite::Result<(StoredLapRecord, String)> {
-    let trace_json: String = r.get(12)?;
+    let db_driver: String = r.get(12)?;
+    let trace_json: String = r.get(18)?;
     Ok((
         StoredLapRecord {
             id: r.get(0)?,
@@ -125,22 +54,47 @@ fn map_stored_lap_row(
             track_length_m: r.get(7)?,
             has_trace: true,
             recorded_at_ms: r.get(8)?,
-            driver_name: driver_name.to_string(),
             car_model: r.get(9)?,
             track_name: r.get(10)?,
             track_config: r.get(11)?,
+            driver_name: if db_driver.trim().is_empty() {
+                fallback_driver.to_string()
+            } else {
+                db_driver
+            },
+            session_type: r.get(13)?,
+            road_temp_c: r.get(14)?,
+            setup_name: r.get(15)?,
+            setup_chassis_hash: r.get(16)?,
+            setup_trim_hash: r.get(17)?,
         },
         trace_json,
     ))
 }
 
-struct InnerStore {
-    conn: Connection,
-    active_session_id: Option<i64>,
+pub(crate) const STORED_LAP_WITH_TRACE_SELECT: &str = "
+    SELECT l.id, COALESCE(l.session_id, 0), l.lap_number, l.lap_time_ms,
+           l.tyre_compound, l.is_valid_for_pace, l.fuel_used_liters,
+           t.track_length_m, l.recorded_at_ms,
+           COALESCE(s.car_model, ''), COALESCE(s.track_name, ''), COALESCE(s.track_config, ''),
+           COALESCE(s.driver_name, ''), COALESCE(s.session_type, ''),
+           COALESCE(l.road_temp_c, s.road_temp_c),
+           COALESCE(l.setup_name, s.setup_name),
+           COALESCE(l.setup_chassis_hash, s.setup_chassis_hash),
+           COALESCE(l.setup_trim_hash, s.setup_trim_hash),
+           t.trace_json
+    FROM laps l
+    INNER JOIN lap_traces t ON t.lap_id = l.id
+    LEFT JOIN sessions s ON s.id = l.session_id
+";
+
+pub(crate) struct InnerStore {
+    pub conn: Connection,
+    pub active_session_id: Option<i64>,
 }
 
 pub struct SessionStore {
-    inner: Mutex<InnerStore>,
+    pub(crate) inner: Mutex<InnerStore>,
 }
 
 impl SessionStore {
@@ -152,21 +106,7 @@ impl SessionStore {
         }
         let conn = Connection::open(path)
             .map_err(|e| DomainError::Storage(format!("Error abriendo SQLite: {e}")))?;
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;",
-        )
-        .map_err(|e| DomainError::Storage(format!("Error configurando WAL: {e}")))?;
-        conn.execute_batch(SCHEMA_SQL)
-            .map_err(|e| DomainError::Storage(format!("Error creando esquema SQLite: {e}")))?;
-
-        // Safe upgrade for existing FDA databases created before track_config was tracked.
-        let _ = conn.execute(
-            "ALTER TABLE sessions ADD COLUMN track_config TEXT NOT NULL DEFAULT ''",
-            [],
-        );
-
-        conn.execute_batch(INDEXES_SQL)
-            .map_err(|e| DomainError::Storage(format!("Error creando índices SQLite: {e}")))?;
+        initialize_and_migrate(&conn)?;
 
         Ok(Self {
             inner: Mutex::new(InnerStore {
@@ -183,24 +123,57 @@ impl SessionStore {
     pub fn start_session(
         &self,
         simulator_name: &str,
-        source_mode: &str,
         car_model: &str,
         track_name: &str,
         track_config: &str,
         session_type: &str,
     ) -> Option<i64> {
+        self.start_session_with_context(&SessionStartContext {
+            simulator_name,
+            car_model,
+            track_name,
+            track_config,
+            session_type,
+            ..Default::default()
+        })
+    }
+
+    pub fn start_session_with_context(&self, ctx: &SessionStartContext<'_>) -> Option<i64> {
         let mut guard = self.inner.lock().ok()?;
+        let now = now_ms();
+        if let Some(prev_id) = guard.active_session_id {
+            let _ = guard.conn.execute(
+                "UPDATE sessions SET ended_at_ms = ?1 WHERE id = ?2 AND ended_at_ms IS NULL",
+                params![now, prev_id],
+            );
+        }
+
+        if let Some(setup) = ctx.setup {
+            save_setup_snapshot_locked(&guard.conn, ctx.car_model, setup, now);
+        }
+
         let res = guard.conn.execute(
-            "INSERT INTO sessions (started_at_ms, simulator_name, source_mode, car_model, track_name, track_config, session_type)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO sessions (
+                started_at_ms, ended_at_ms, simulator_name, source_mode, car_model,
+                track_name, track_config, session_type, driver_name,
+                air_temp_c, road_temp_c, surface_grip,
+                setup_name, setup_chassis_hash, setup_trim_hash, setup_source
+             ) VALUES (?1, ?1, ?2, 'LIVE', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
-                now_ms(),
-                simulator_name,
-                source_mode,
-                car_model,
-                track_name,
-                track_config,
-                session_type
+                now,
+                ctx.simulator_name,
+                ctx.car_model,
+                ctx.track_name,
+                ctx.track_config,
+                ctx.session_type,
+                ctx.driver_name,
+                ctx.air_temp_c,
+                ctx.road_temp_c,
+                ctx.surface_grip,
+                ctx.setup.map(|s| s.setup_name.as_str()),
+                ctx.setup.map(|s| s.chassis_hash.as_str()),
+                ctx.setup.map(|s| s.trim_hash.as_str()),
+                ctx.setup.map(|s| s.source.as_str()),
             ],
         );
         if res.is_ok() {
@@ -212,14 +185,79 @@ impl SessionStore {
         }
     }
 
+    pub fn close_active_session(&self) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return;
+        };
+        if let Some(active_id) = guard.active_session_id.take() {
+            let _ = guard.conn.execute(
+                "UPDATE sessions SET ended_at_ms = ?1 WHERE id = ?2",
+                params![now_ms(), active_id],
+            );
+        }
+    }
+
     pub fn record_lap(&self, summary: &LapSummary) -> Option<i64> {
+        self.record_lap_with_context(summary, &LapRecordContext::default())
+    }
+
+    pub fn record_lap_with_context(
+        &self,
+        summary: &LapSummary,
+        ctx: &LapRecordContext<'_>,
+    ) -> Option<i64> {
         let guard = self.inner.lock().ok()?;
+        let now = now_ms();
+        if let Some(active_id) = guard.active_session_id {
+            if let Some(setup) = ctx.setup {
+                let car_opt: Option<String> = guard
+                    .conn
+                    .query_row(
+                        "SELECT car_model FROM sessions WHERE id = ?1",
+                        [active_id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten();
+                if let Some(ref car) = car_opt {
+                    save_setup_snapshot_locked(&guard.conn, car, setup, now);
+                }
+            }
+            let _ = guard.conn.execute(
+                "UPDATE sessions
+                 SET ended_at_ms = ?1,
+                     road_temp_c = COALESCE(?2, road_temp_c),
+                     air_temp_c = COALESCE(?3, air_temp_c),
+                     surface_grip = COALESCE(?4, surface_grip),
+                     setup_name = COALESCE(?5, setup_name),
+                     setup_chassis_hash = COALESCE(?6, setup_chassis_hash),
+                     setup_trim_hash = COALESCE(?7, setup_trim_hash),
+                     setup_source = COALESCE(?8, setup_source)
+                 WHERE id = ?9",
+                params![
+                    now,
+                    ctx.road_temp_c,
+                    ctx.air_temp_c,
+                    ctx.surface_grip,
+                    ctx.setup.map(|s| s.setup_name.as_str()),
+                    ctx.setup.map(|s| s.chassis_hash.as_str()),
+                    ctx.setup.map(|s| s.trim_hash.as_str()),
+                    ctx.setup.map(|s| s.source.as_str()),
+                    active_id,
+                ],
+            );
+        }
+
         let res = guard.conn.execute(
             "INSERT INTO laps (
                 session_id, lap_number, lap_time_ms, fuel_start_liters, fuel_end_liters,
                 fuel_used_liters, is_valid_for_fuel, is_valid_for_pace, is_in_lap,
-                is_out_lap, tyre_compound, avg_wear_pct, recorded_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                is_out_lap, tyre_compound, avg_wear_pct, recorded_at_ms,
+                road_temp_c, air_temp_c, surface_grip,
+                setup_name, setup_chassis_hash, setup_trim_hash,
+                min_wear_pct, limiting_wheel, wear_delta_pct, stint_lap_index, had_yellow_flag
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
             params![
                 guard.active_session_id,
                 summary.lap_number,
@@ -233,7 +271,18 @@ impl SessionStore {
                 i32::from(summary.is_out_lap),
                 summary.tyre_compound,
                 summary.avg_wear_pct,
-                summary.recorded_at_ms
+                summary.recorded_at_ms,
+                ctx.road_temp_c,
+                ctx.air_temp_c,
+                ctx.surface_grip,
+                ctx.setup.map(|s| s.setup_name.as_str()),
+                ctx.setup.map(|s| s.chassis_hash.as_str()),
+                ctx.setup.map(|s| s.trim_hash.as_str()),
+                summary.min_wear_pct,
+                summary.limiting_wheel.as_deref(),
+                summary.wear_delta_pct,
+                summary.stint_lap_index.max(1),
+                i32::from(summary.had_yellow_flag),
             ],
         );
         if res.is_ok() {
@@ -276,36 +325,7 @@ impl SessionStore {
         let Ok(guard) = self.inner.lock() else {
             return Vec::new();
         };
-        let Ok(mut stmt) = guard.conn.prepare(
-            "SELECT s.id, s.started_at_ms, s.simulator_name, s.source_mode,
-                    s.car_model, s.track_name, COALESCE(s.track_config, ''),
-                    s.session_type,
-                    COUNT(l.id) AS lap_count,
-                    MIN(CASE WHEN l.is_valid_for_pace = 1 AND l.lap_time_ms > 0 THEN l.lap_time_ms ELSE NULL END) AS best_lap_ms
-             FROM sessions s
-             LEFT JOIN laps l ON l.session_id = s.id
-             GROUP BY s.id
-             ORDER BY s.started_at_ms DESC
-             LIMIT ?1",
-        ) else {
-            return Vec::new();
-        };
-        let rows = stmt.query_map([limit as i64], |row| {
-            Ok(SessionRecord {
-                id: row.get(0)?,
-                started_at_ms: row.get(1)?,
-                simulator_name: row.get(2)?,
-                source_mode: row.get(3)?,
-                car_model: row.get(4)?,
-                track_name: row.get(5)?,
-                track_config: row.get(6)?,
-                session_type: row.get(7)?,
-                lap_count: row.get::<_, i64>(8)? as usize,
-                best_lap_ms: row.get(9)?,
-            })
-        });
-        rows.map(|iter| iter.filter_map(Result::ok).collect())
-            .unwrap_or_default()
+        query_sessions_locked(&guard.conn, None, None, None, "ALL", limit)
     }
 
     pub fn list_session_laps(&self, session_id: i64, driver_name: &str) -> Vec<StoredLapRecord> {
@@ -320,7 +340,13 @@ impl SessionStore {
                     l.recorded_at_ms,
                     COALESCE(s.car_model, ''),
                     COALESCE(s.track_name, ''),
-                    COALESCE(s.track_config, '')
+                    COALESCE(s.track_config, ''),
+                    COALESCE(s.driver_name, ''),
+                    COALESCE(s.session_type, ''),
+                    COALESCE(l.road_temp_c, s.road_temp_c),
+                    COALESCE(l.setup_name, s.setup_name),
+                    COALESCE(l.setup_chassis_hash, s.setup_chassis_hash),
+                    COALESCE(l.setup_trim_hash, s.setup_trim_hash)
              FROM laps l
              LEFT JOIN lap_traces t ON t.lap_id = l.id
              LEFT JOIN sessions s ON s.id = l.session_id
@@ -330,6 +356,7 @@ impl SessionStore {
             return Vec::new();
         };
         let rows = stmt.query_map([session_id], |row| {
+            let db_driver: String = row.get(13)?;
             Ok(StoredLapRecord {
                 id: row.get(0)?,
                 session_id: row.get(1)?,
@@ -341,10 +368,19 @@ impl SessionStore {
                 track_length_m: row.get(7)?,
                 has_trace: row.get::<_, i32>(8)? != 0,
                 recorded_at_ms: row.get(9)?,
-                driver_name: driver_name.to_string(),
                 car_model: row.get(10)?,
                 track_name: row.get(11)?,
                 track_config: row.get(12)?,
+                driver_name: if db_driver.trim().is_empty() {
+                    driver_name.to_string()
+                } else {
+                    db_driver
+                },
+                session_type: row.get(14)?,
+                road_temp_c: row.get(15)?,
+                setup_name: row.get(16)?,
+                setup_chassis_hash: row.get(17)?,
+                setup_trim_hash: row.get(18)?,
             })
         });
         rows.map(|iter| iter.filter_map(Result::ok).collect())
@@ -360,21 +396,12 @@ impl SessionStore {
             .inner
             .lock()
             .map_err(|_| DomainError::Storage("Base de datos ocupada.".into()))?;
+        let sql = format!("{STORED_LAP_WITH_TRACE_SELECT} WHERE l.id = ?1");
         let row = guard
             .conn
-            .query_row(
-                "SELECT l.id, COALESCE(l.session_id, 0), l.lap_number, l.lap_time_ms,
-                        l.tyre_compound, l.is_valid_for_pace, l.fuel_used_liters,
-                        t.track_length_m, l.recorded_at_ms,
-                        COALESCE(s.car_model, ''), COALESCE(s.track_name, ''), COALESCE(s.track_config, ''),
-                        t.trace_json
-                 FROM laps l
-                 INNER JOIN lap_traces t ON t.lap_id = l.id
-                 LEFT JOIN sessions s ON s.id = l.session_id
-                 WHERE l.id = ?1",
-                [lap_id],
-                |r| map_stored_lap_row(r, driver_name),
-            )
+            .query_row(&sql, [lap_id], |r| {
+                map_stored_lap_with_trace_row(r, driver_name)
+            })
             .optional()
             .map_err(|e| DomainError::Storage(format!("Error consultando vuelta: {e}")))?;
 
@@ -388,19 +415,6 @@ impl SessionStore {
         Ok((record, trace))
     }
 
-    pub fn get_session_source_mode(&self, session_id: i64) -> Option<String> {
-        let guard = self.inner.lock().ok()?;
-        guard
-            .conn
-            .query_row(
-                "SELECT source_mode FROM sessions WHERE id = ?1",
-                [session_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .ok()?
-    }
-
     pub fn list_valid_laps_with_traces_for_session(
         &self,
         session_id: i64,
@@ -410,25 +424,16 @@ impl SessionStore {
         let Ok(guard) = self.inner.lock() else {
             return Vec::new();
         };
-        let Ok(mut stmt) = guard.conn.prepare(
-            "SELECT l.id, COALESCE(l.session_id, 0), l.lap_number, l.lap_time_ms,
-                    l.tyre_compound, l.is_valid_for_pace, l.fuel_used_liters,
-                    t.track_length_m, l.recorded_at_ms,
-                    COALESCE(s.car_model, ''), COALESCE(s.track_name, ''), COALESCE(s.track_config, ''),
-                    t.trace_json
-             FROM laps l
-             INNER JOIN lap_traces t ON t.lap_id = l.id
-             LEFT JOIN sessions s ON s.id = l.session_id
-             WHERE l.session_id = ?1
-               AND l.is_valid_for_pace = 1
-               AND l.lap_time_ms > 0
-             ORDER BY l.lap_time_ms ASC
-             LIMIT ?2",
-        ) else {
+        let sql = format!(
+            "{STORED_LAP_WITH_TRACE_SELECT}
+             WHERE l.session_id = ?1 AND l.is_valid_for_pace = 1 AND l.lap_time_ms > 0
+             ORDER BY l.lap_time_ms ASC LIMIT ?2"
+        );
+        let Ok(mut stmt) = guard.conn.prepare(&sql) else {
             return Vec::new();
         };
         let Ok(rows) = stmt.query_map(params![session_id, limit as i64], |r| {
-            map_stored_lap_row(r, driver_name)
+            map_stored_lap_with_trace_row(r, driver_name)
         }) else {
             return Vec::new();
         };
@@ -446,36 +451,28 @@ impl SessionStore {
         car_model: &str,
         track_name: &str,
         track_config: &str,
-        source_mode: Option<&str>,
         driver_name: &str,
         limit: usize,
     ) -> Vec<(StoredLapRecord, Vec<TraceSample>)> {
         let Ok(guard) = self.inner.lock() else {
             return Vec::new();
         };
-        let Ok(mut stmt) = guard.conn.prepare(
-            "SELECT l.id, COALESCE(l.session_id, 0), l.lap_number, l.lap_time_ms,
-                    l.tyre_compound, l.is_valid_for_pace, l.fuel_used_liters,
-                    t.track_length_m, l.recorded_at_ms,
-                    s.car_model, s.track_name, COALESCE(s.track_config, ''),
-                    t.trace_json
-             FROM laps l
-             INNER JOIN lap_traces t ON t.lap_id = l.id
-             INNER JOIN sessions s ON s.id = l.session_id
+        let sql = format!(
+            "{STORED_LAP_WITH_TRACE_SELECT}
              WHERE lower(s.car_model) = lower(?1)
                AND lower(s.track_name) = lower(?2)
                AND lower(COALESCE(s.track_config, '')) = lower(?3)
-               AND (?4 IS NULL OR upper(s.source_mode) = upper(?4))
                AND l.is_valid_for_pace = 1
                AND l.lap_time_ms > 0
              ORDER BY l.lap_time_ms ASC
-             LIMIT ?5",
-        ) else {
+             LIMIT ?4"
+        );
+        let Ok(mut stmt) = guard.conn.prepare(&sql) else {
             return Vec::new();
         };
         let Ok(rows) = stmt.query_map(
-            params![car_model, track_name, track_config, source_mode, limit as i64],
-            |r| map_stored_lap_row(r, driver_name),
+            params![car_model, track_name, track_config, limit as i64],
+            |r| map_stored_lap_with_trace_row(r, driver_name),
         ) else {
             return Vec::new();
         };
@@ -495,46 +492,22 @@ impl SessionStore {
         track_config: &str,
         driver_name: &str,
     ) -> Option<(StoredLapRecord, Vec<TraceSample>)> {
-        self.get_best_lap_for_car_track_in_mode(
-            car_model,
-            track_name,
-            track_config,
-            None,
-            driver_name,
-        )
-    }
-
-    pub fn get_best_lap_for_car_track_in_mode(
-        &self,
-        car_model: &str,
-        track_name: &str,
-        track_config: &str,
-        source_mode: Option<&str>,
-        driver_name: &str,
-    ) -> Option<(StoredLapRecord, Vec<TraceSample>)> {
         let guard = self.inner.lock().ok()?;
+        let sql = format!(
+            "{STORED_LAP_WITH_TRACE_SELECT}
+             WHERE lower(s.car_model) = lower(?1)
+               AND lower(s.track_name) = lower(?2)
+               AND lower(COALESCE(s.track_config, '')) = lower(?3)
+               AND l.is_valid_for_pace = 1
+               AND l.lap_time_ms > 0
+             ORDER BY l.lap_time_ms ASC
+             LIMIT 1"
+        );
         let row = guard
             .conn
-            .query_row(
-                "SELECT l.id, COALESCE(l.session_id, 0), l.lap_number, l.lap_time_ms,
-                        l.tyre_compound, l.is_valid_for_pace, l.fuel_used_liters,
-                        t.track_length_m, l.recorded_at_ms,
-                        s.car_model, s.track_name, COALESCE(s.track_config, ''),
-                        t.trace_json
-                 FROM laps l
-                 INNER JOIN lap_traces t ON t.lap_id = l.id
-                 INNER JOIN sessions s ON s.id = l.session_id
-                 WHERE lower(s.car_model) = lower(?1)
-                   AND lower(s.track_name) = lower(?2)
-                   AND lower(COALESCE(s.track_config, '')) = lower(?3)
-                   AND (?4 IS NULL OR upper(s.source_mode) = upper(?4))
-                   AND l.is_valid_for_pace = 1
-                   AND l.lap_time_ms > 0
-                 ORDER BY l.lap_time_ms ASC
-                 LIMIT 1",
-                params![car_model, track_name, track_config, source_mode],
-                |r| map_stored_lap_row(r, driver_name),
-            )
+            .query_row(&sql, params![car_model, track_name, track_config], |r| {
+                map_stored_lap_with_trace_row(r, driver_name)
+            })
             .optional()
             .ok()??;
         let trace: Vec<TraceSample> = serde_json::from_str(&row.1).ok()?;
@@ -546,38 +519,31 @@ impl SessionStore {
         car_model: &str,
         track_name: &str,
         track_config: &str,
-        source_mode: Option<&str>,
         driver_name: &str,
         require_valid_pace: bool,
     ) -> Option<(StoredLapRecord, Vec<TraceSample>)> {
         let guard = self.inner.lock().ok()?;
+        let sql = format!(
+            "{STORED_LAP_WITH_TRACE_SELECT}
+             WHERE lower(s.car_model) = lower(?1)
+               AND lower(s.track_name) = lower(?2)
+               AND lower(COALESCE(s.track_config, '')) = lower(?3)
+               AND (?4 = 0 OR l.is_valid_for_pace = 1)
+               AND l.lap_time_ms > 0
+             ORDER BY l.id DESC
+             LIMIT 1"
+        );
         let row = guard
             .conn
             .query_row(
-                "SELECT l.id, COALESCE(l.session_id, 0), l.lap_number, l.lap_time_ms,
-                        l.tyre_compound, l.is_valid_for_pace, l.fuel_used_liters,
-                        t.track_length_m, l.recorded_at_ms,
-                        s.car_model, s.track_name, COALESCE(s.track_config, ''),
-                        t.trace_json
-                 FROM laps l
-                 INNER JOIN lap_traces t ON t.lap_id = l.id
-                 INNER JOIN sessions s ON s.id = l.session_id
-                 WHERE lower(s.car_model) = lower(?1)
-                   AND lower(s.track_name) = lower(?2)
-                   AND lower(COALESCE(s.track_config, '')) = lower(?3)
-                   AND (?4 IS NULL OR upper(s.source_mode) = upper(?4))
-                   AND (?5 = 0 OR l.is_valid_for_pace = 1)
-                   AND l.lap_time_ms > 0
-                 ORDER BY l.id DESC
-                 LIMIT 1",
+                &sql,
                 params![
                     car_model,
                     track_name,
                     track_config,
-                    source_mode,
                     i32::from(require_valid_pace)
                 ],
-                |r| map_stored_lap_row(r, driver_name),
+                |r| map_stored_lap_with_trace_row(r, driver_name),
             )
             .optional()
             .ok()??;
@@ -585,13 +551,16 @@ impl SessionStore {
         Some((row.0, trace))
     }
 
-    pub fn save_reference_lap(
+    pub fn save_reference_lap_with_params(
         &self,
         record: &ReferenceLapRecord,
         trace: &[TraceSample],
+        setup_params: &BTreeMap<String, String>,
     ) -> Result<(), DomainError> {
         let trace_json = serde_json::to_string(trace)
             .map_err(|e| DomainError::Storage(format!("Error serializando trazada: {e}")))?;
+        let params_json =
+            serde_json::to_string(setup_params).unwrap_or_else(|_| "{}".to_string());
         let guard = self
             .inner
             .lock()
@@ -602,8 +571,8 @@ impl SessionStore {
                 "INSERT OR REPLACE INTO reference_laps (
                     id, driver_name, car_model, track_name, track_config, lap_time_ms,
                     tyre_compound, road_temp_c, surface_grip, setup_name, setup_hash,
-                    track_length_m, imported_at_ms, trace_json
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                    setup_trim_hash, setup_params_json, track_length_m, imported_at_ms, trace_json
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 params![
                     record.id,
                     record.driver_name,
@@ -616,6 +585,8 @@ impl SessionStore {
                     record.surface_grip,
                     record.setup_name,
                     record.setup_hash,
+                    record.setup_trim_hash,
+                    params_json,
                     record.track_length_m,
                     record.imported_at_ms,
                     trace_json
@@ -625,6 +596,14 @@ impl SessionStore {
         Ok(())
     }
 
+    pub fn save_reference_lap(
+        &self,
+        record: &ReferenceLapRecord,
+        trace: &[TraceSample],
+    ) -> Result<(), DomainError> {
+        self.save_reference_lap_with_params(record, trace, &BTreeMap::new())
+    }
+
     pub fn list_reference_laps(&self) -> Vec<ReferenceLapRecord> {
         let Ok(guard) = self.inner.lock() else {
             return Vec::new();
@@ -632,7 +611,7 @@ impl SessionStore {
         let Ok(mut stmt) = guard.conn.prepare(
             "SELECT id, driver_name, car_model, track_name, track_config, lap_time_ms,
                     tyre_compound, road_temp_c, surface_grip, setup_name, setup_hash,
-                    track_length_m, imported_at_ms
+                    setup_trim_hash, track_length_m, imported_at_ms
              FROM reference_laps
              ORDER BY lap_time_ms ASC",
         ) else {
@@ -651,8 +630,9 @@ impl SessionStore {
                 surface_grip: row.get(8)?,
                 setup_name: row.get(9)?,
                 setup_hash: row.get(10)?,
-                track_length_m: row.get(11)?,
-                imported_at_ms: row.get(12)?,
+                setup_trim_hash: row.get(11)?,
+                track_length_m: row.get(12)?,
+                imported_at_ms: row.get(13)?,
             })
         });
         rows.map(|iter| iter.filter_map(Result::ok).collect())
@@ -672,11 +652,11 @@ impl SessionStore {
             .query_row(
                 "SELECT id, driver_name, car_model, track_name, track_config, lap_time_ms,
                         tyre_compound, road_temp_c, surface_grip, setup_name, setup_hash,
-                        track_length_m, imported_at_ms, trace_json
+                        setup_trim_hash, track_length_m, imported_at_ms, trace_json
                  FROM reference_laps WHERE id = ?1",
                 [id],
                 |r| {
-                    let trace_json: String = r.get(13)?;
+                    let trace_json: String = r.get(14)?;
                     Ok((
                         ReferenceLapRecord {
                             id: r.get(0)?,
@@ -690,8 +670,9 @@ impl SessionStore {
                             surface_grip: r.get(8)?,
                             setup_name: r.get(9)?,
                             setup_hash: r.get(10)?,
-                            track_length_m: r.get(11)?,
-                            imported_at_ms: r.get(12)?,
+                            setup_trim_hash: r.get(11)?,
+                            track_length_m: r.get(12)?,
+                            imported_at_ms: r.get(13)?,
                         },
                         trace_json,
                     ))
@@ -791,262 +772,188 @@ impl SessionStore {
         items.reverse();
         items
     }
+
+    pub fn save_cached_track_ribbon(
+        &self,
+        track_name: &str,
+        track_config: &str,
+        source_kind: &str,
+        ribbon: &[TrackRibbonPoint],
+    ) {
+        if track_name.trim().is_empty() || ribbon.len() < 8 {
+            return;
+        }
+        let Ok(ribbon_json) = serde_json::to_string(ribbon) else {
+            return;
+        };
+        let Ok(guard) = self.inner.lock() else {
+            return;
+        };
+        let _ = guard.conn.execute(
+            "INSERT OR REPLACE INTO track_ribbons (
+                track_name, track_config, source_kind, ribbon_json, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                track_name.trim().to_ascii_lowercase(),
+                track_config.trim().to_ascii_lowercase(),
+                source_kind,
+                ribbon_json,
+                now_ms()
+            ],
+        );
+    }
+
+    pub fn get_cached_track_ribbon(
+        &self,
+        track_name: &str,
+        track_config: &str,
+    ) -> Option<Vec<TrackRibbonPoint>> {
+        let guard = self.inner.lock().ok()?;
+        let json_str: String = guard
+            .conn
+            .query_row(
+                "SELECT ribbon_json FROM track_ribbons
+                 WHERE track_name = ?1 AND track_config = ?2",
+                params![
+                    track_name.trim().to_ascii_lowercase(),
+                    track_config.trim().to_ascii_lowercase()
+                ],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()??;
+        let parsed: Vec<TrackRibbonPoint> = serde_json::from_str(&json_str).ok()?;
+        (parsed.len() >= 8).then_some(parsed)
+    }
+
+    pub fn list_traces_for_track(
+        &self,
+        track_name: &str,
+        track_config: &str,
+        limit: usize,
+    ) -> Vec<Vec<TraceSample>> {
+        let Ok(guard) = self.inner.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = guard.conn.prepare(
+            "SELECT lt.trace_json
+             FROM laps l
+             INNER JOIN sessions s ON s.id = l.session_id
+             INNER JOIN lap_traces lt ON lt.lap_id = l.id
+             WHERE lower(s.track_name) = lower(?1)
+               AND lower(COALESCE(s.track_config, '')) = lower(?2)
+               AND l.is_valid_for_pace = 1
+               AND l.lap_time_ms > 0
+             ORDER BY l.lap_time_ms ASC
+             LIMIT ?3",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(
+            params![track_name.trim(), track_config.trim(), limit as i64],
+            |r| r.get::<_, String>(0),
+        ) else {
+            return Vec::new();
+        };
+
+        rows.filter_map(Result::ok)
+            .filter_map(|raw| serde_json::from_str::<Vec<TraceSample>>(&raw).ok())
+            .filter(|samples| samples.len() >= 12)
+            .collect()
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    #[test]
-    fn persists_and_reads_sessions_laps_traces_references_and_radio() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let db_path = std::env::temp_dir().join(format!("fda_sqlite_test_{nanos}.db"));
-        let store = SessionStore::open(&db_path).unwrap();
-        let session_id = store
-            .start_session("AC1", "LIVE", "gt3", "monza", "", "RACE")
-            .unwrap();
-
-        let lap_id = store
-            .record_lap(&LapSummary {
-                lap_number: 1,
-                lap_time_ms: 108_250,
-                fuel_start_liters: 40.0,
-                fuel_end_liters: 37.4,
-                fuel_used_liters: Some(2.6),
-                is_valid_for_fuel: true,
-                is_valid_for_pace: true,
-                is_in_lap: false,
-                is_out_lap: false,
-                tyre_compound: "Medium".into(),
-                avg_wear_pct: Some(98.5),
-                recorded_at_ms: 1_000,
-            })
-            .unwrap();
-
-        let sample = TraceSample {
-            distance_m: 100.0,
-            normalized_pos: 0.02,
-            lap_time_ms: 2_000,
-            speed_kmh: 220.0,
-            gas: 1.0,
-            brake: 0.0,
-            steer_angle: 0.0,
-            acc_g_lat: 0.1,
-            acc_g_lon: 0.2,
-            slip_front: 0.03,
-            slip_rear: 0.02,
-            pos_x: 10.0,
-            pos_y: 0.0,
-            pos_z: 20.0,
-            gear: 4,
-        };
-        store.record_lap_trace(lap_id, session_id, 4800.0, &[sample]);
-
-        let sessions = store.list_sessions(10);
-        assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].lap_count, 1);
-        assert_eq!(sessions[0].best_lap_ms, Some(108_250));
-
-        let session_laps = store.list_session_laps(session_id, "Piloto FDA");
-        assert_eq!(session_laps.len(), 1);
-        assert!(session_laps[0].has_trace);
-
-        let best = store
-            .get_best_lap_for_car_track("gt3", "monza", "", "Piloto FDA")
-            .unwrap();
-        assert_eq!(best.1.len(), 1);
-
-        let ref_rec = ReferenceLapRecord {
-            id: "ref_1".into(),
-            driver_name: "Carlos FDA".into(),
-            car_model: "gt3".into(),
-            track_name: "monza".into(),
-            track_config: String::new(),
-            lap_time_ms: 107_100,
-            tyre_compound: "Medium".into(),
-            road_temp_c: Some(32.0),
-            surface_grip: Some(0.99),
-            setup_name: "FDA Monza Fixed".into(),
-            setup_hash: Some("abc123".into()),
-            track_length_m: 4800.0,
-            imported_at_ms: 3_000,
-        };
-        store.save_reference_lap(&ref_rec, &best.1).unwrap();
-        assert_eq!(store.list_reference_laps().len(), 1);
-        assert_eq!(
-            store.get_reference_lap_with_trace("ref_1").unwrap().0.driver_name,
-            "Carlos FDA"
-        );
-        store.delete_reference_lap("ref_1").unwrap();
-        assert!(store.list_reference_laps().is_empty());
-
-        store.record_radio_message(&RadioMessage {
-            id: "msg1".into(),
-            timestamp_ms: 2_000,
-            category: MessageCategory::Query,
-            intent_type: Some("FUEL_REMAINING".into()),
-            text: "¿Cuánto combustible me queda?".into(),
-            origin: "TEXT".into(),
-        });
-        assert_eq!(store.list_recent_radio(10).len(), 1);
-
-        {
-            let guard = store.inner.lock().unwrap();
-            let plan_detail: String = guard
-                .conn
-                .query_row(
-                    "EXPLAIN QUERY PLAN SELECT id FROM radio_log ORDER BY timestamp_ms DESC LIMIT 5",
-                    [],
-                    |r| r.get(3),
-                )
-                .unwrap();
-            assert!(
-                plan_detail.contains("idx_radio_log_timestamp"),
-                "expected index scan, got: {plan_detail}"
-            );
-        }
-
-        drop(store);
-        let _ = fs::remove_file(&db_path);
-        let _ = fs::remove_file(db_path.with_extension("db-wal"));
-        let _ = fs::remove_file(db_path.with_extension("db-shm"));
+pub(crate) fn save_setup_snapshot_locked(
+    conn: &Connection,
+    car_model: &str,
+    setup: &ResolvedActiveSetup,
+    captured_at_ms: i64,
+) {
+    if setup.chassis_hash.is_empty() {
+        return;
     }
+    let Ok(params_json) = serde_json::to_string(&setup.parameters) else {
+        return;
+    };
+    let _ = conn.execute(
+        "INSERT OR REPLACE INTO setup_snapshots (
+            chassis_hash, trim_hash, car_model, setup_name, source_kind, params_json, captured_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            setup.chassis_hash,
+            setup.trim_hash,
+            car_model,
+            setup.setup_name,
+            setup.source.as_str(),
+            params_json,
+            captured_at_ms
+        ],
+    );
+}
 
-    #[test]
-    fn filters_best_and_latest_laps_by_source_mode_and_valid_pace() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let db_path = std::env::temp_dir().join(format!("fda_sqlite_mode_test_{nanos}.db"));
-        let store = SessionStore::open(&db_path).unwrap();
+pub(crate) fn query_sessions_locked(
+    conn: &Connection,
+    car_model: Option<&str>,
+    track_name: Option<&str>,
+    track_config: Option<&str>,
+    session_kind_filter: &str,
+    limit: usize,
+) -> Vec<SessionRecord> {
+    let kind_norm = session_kind_filter.trim().to_ascii_uppercase();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT s.id, s.started_at_ms, s.ended_at_ms, s.simulator_name, s.source_mode,
+                s.car_model, s.track_name, COALESCE(s.track_config, ''),
+                s.session_type,
+                COUNT(l.id) AS lap_count,
+                SUM(CASE WHEN l.is_valid_for_pace = 1 AND l.lap_time_ms > 0 THEN 1 ELSE 0 END) AS valid_lap_count,
+                MIN(CASE WHEN l.is_valid_for_pace = 1 AND l.lap_time_ms > 0 THEN l.lap_time_ms ELSE NULL END) AS best_lap_ms,
+                s.road_temp_c, s.setup_name, s.setup_chassis_hash, s.setup_source
+         FROM sessions s
+         LEFT JOIN laps l ON l.session_id = s.id
+         WHERE (?1 IS NULL OR lower(s.car_model) = lower(?1))
+           AND (?2 IS NULL OR lower(s.track_name) = lower(?2))
+           AND (?3 IS NULL OR lower(COALESCE(s.track_config, '')) = lower(?3))
+           AND (
+                ?4 = 'ALL'
+                OR (?4 = 'RACE' AND upper(s.session_type) = 'RACE')
+                OR (?4 = 'PRACTICE' AND upper(s.session_type) != 'RACE')
+           )
+         GROUP BY s.id
+         ORDER BY s.started_at_ms DESC
+         LIMIT ?5",
+    ) else {
+        return Vec::new();
+    };
 
-        let sample = TraceSample {
-            distance_m: 100.0,
-            normalized_pos: 0.02,
-            lap_time_ms: 2_000,
-            speed_kmh: 210.0,
-            gas: 1.0,
-            brake: 0.0,
-            steer_angle: 0.0,
-            acc_g_lat: 0.1,
-            acc_g_lon: 0.2,
-            slip_front: 0.03,
-            slip_rear: 0.02,
-            pos_x: 10.0,
-            pos_y: 0.0,
-            pos_z: 20.0,
-            gear: 4,
-        };
-
-        // Replay session has a faster lap that must NOT contaminate LIVE personal bests
-        let replay_sess = store
-            .start_session("AC1", "REPLAY", "gt3", "monza", "", "PRACTICE")
-            .unwrap();
-        let replay_lap = store
-            .record_lap(&LapSummary {
-                lap_number: 1,
-                lap_time_ms: 104_000,
-                fuel_start_liters: 40.0,
-                fuel_end_liters: 37.5,
-                fuel_used_liters: Some(2.5),
-                is_valid_for_fuel: true,
-                is_valid_for_pace: true,
-                is_in_lap: false,
-                is_out_lap: false,
-                tyre_compound: "Soft".into(),
-                avg_wear_pct: Some(99.0),
-                recorded_at_ms: 1_000,
+    let rows = stmt.query_map(
+        params![
+            car_model,
+            track_name,
+            track_config,
+            kind_norm,
+            limit as i64
+        ],
+        |row| {
+            Ok(SessionRecord {
+                id: row.get(0)?,
+                started_at_ms: row.get(1)?,
+                ended_at_ms: row.get(2)?,
+                simulator_name: row.get(3)?,
+                source_mode: row.get(4)?,
+                car_model: row.get(5)?,
+                track_name: row.get(6)?,
+                track_config: row.get(7)?,
+                session_type: row.get(8)?,
+                lap_count: row.get::<_, i64>(9)? as usize,
+                valid_lap_count: row.get::<_, Option<i64>>(10)?.unwrap_or(0) as usize,
+                best_lap_ms: row.get(11)?,
+                road_temp_c: row.get(12)?,
+                setup_name: row.get(13)?,
+                setup_chassis_hash: row.get(14)?,
+                setup_source: row.get(15)?,
             })
-            .unwrap();
-        store.record_lap_trace(replay_lap, replay_sess, 4800.0, std::slice::from_ref(&sample));
-
-        // Live session with two valid laps and one invalid (in/out) lap at the end
-        let live_sess = store
-            .start_session("AC1", "LIVE", "gt3", "monza", "", "RACE")
-            .unwrap();
-        let live_lap_1 = store
-            .record_lap(&LapSummary {
-                lap_number: 1,
-                lap_time_ms: 107_000,
-                fuel_start_liters: 40.0,
-                fuel_end_liters: 37.5,
-                fuel_used_liters: Some(2.5),
-                is_valid_for_fuel: true,
-                is_valid_for_pace: true,
-                is_in_lap: false,
-                is_out_lap: false,
-                tyre_compound: "Medium".into(),
-                avg_wear_pct: Some(98.5),
-                recorded_at_ms: 2_000,
-            })
-            .unwrap();
-        store.record_lap_trace(live_lap_1, live_sess, 4800.0, std::slice::from_ref(&sample));
-
-        let live_lap_2 = store
-            .record_lap(&LapSummary {
-                lap_number: 2,
-                lap_time_ms: 108_500,
-                fuel_start_liters: 37.5,
-                fuel_end_liters: 35.0,
-                fuel_used_liters: Some(2.5),
-                is_valid_for_fuel: true,
-                is_valid_for_pace: true,
-                is_in_lap: false,
-                is_out_lap: false,
-                tyre_compound: "Medium".into(),
-                avg_wear_pct: Some(97.0),
-                recorded_at_ms: 3_000,
-            })
-            .unwrap();
-        store.record_lap_trace(live_lap_2, live_sess, 4800.0, std::slice::from_ref(&sample));
-
-        let live_lap_3_invalid = store
-            .record_lap(&LapSummary {
-                lap_number: 3,
-                lap_time_ms: 120_000,
-                fuel_start_liters: 35.0,
-                fuel_end_liters: 33.0,
-                fuel_used_liters: Some(2.0),
-                is_valid_for_fuel: false,
-                is_valid_for_pace: false,
-                is_in_lap: true,
-                is_out_lap: false,
-                tyre_compound: "Medium".into(),
-                avg_wear_pct: Some(96.0),
-                recorded_at_ms: 4_000,
-            })
-            .unwrap();
-        store.record_lap_trace(live_lap_3_invalid, live_sess, 4800.0, std::slice::from_ref(&sample));
-
-        let best_live = store
-            .get_best_lap_for_car_track_in_mode("gt3", "monza", "", Some("LIVE"), "Piloto FDA")
-            .unwrap();
-        assert_eq!(best_live.0.id, live_lap_1);
-        assert_eq!(best_live.0.lap_time_ms, 107_000);
-
-        let best_replay = store
-            .get_best_lap_for_car_track_in_mode("gt3", "monza", "", Some("REPLAY"), "Piloto FDA")
-            .unwrap();
-        assert_eq!(best_replay.0.id, replay_lap);
-
-        let latest_valid_live = store
-            .get_latest_lap_with_trace("gt3", "monza", "", Some("LIVE"), "Piloto FDA", true)
-            .unwrap();
-        assert_eq!(latest_valid_live.0.id, live_lap_2);
-
-        let latest_any_live = store
-            .get_latest_lap_with_trace("gt3", "monza", "", Some("LIVE"), "Piloto FDA", false)
-            .unwrap();
-        assert_eq!(latest_any_live.0.id, live_lap_3_invalid);
-
-        drop(store);
-        let _ = fs::remove_file(&db_path);
-        let _ = fs::remove_file(db_path.with_extension("db-wal"));
-        let _ = fs::remove_file(db_path.with_extension("db-shm"));
-    }
+        },
+    );
+    rows.map(|iter| iter.filter_map(Result::ok).collect())
+        .unwrap_or_default()
 }

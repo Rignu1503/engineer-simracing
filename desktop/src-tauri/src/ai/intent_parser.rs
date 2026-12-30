@@ -1,9 +1,10 @@
 //! Hybrid Spanish race-radio intent parser combining deterministic patterns,
-//! phonetic canonicalization, flexible pit-stop extraction, and fuzzy keyword scoring.
+//! phonetic canonicalization, short-term conversational follow-ups, and fuzzy keyword scoring.
 
 use once_cell::sync::Lazy;
 use regex::Regex;
 
+use crate::ai::conversation_memory::ConversationTopic;
 use crate::ai::phonetic_normalizer::{normalize_spanish_phonetic, score_intent_keywords};
 use crate::core::models::MessageCategory;
 
@@ -12,6 +13,10 @@ pub enum IntentType {
     ConfirmPitStop,
     CancelPitStop,
     PreparePitStop,
+    ApplyStrategyPitCommand,
+    RadioSilenceCommand,
+    RadioResumeCommand,
+    RepeatLastMessage,
     FuelRemaining,
     LapsRemaining,
     SessionRemaining,
@@ -19,12 +24,20 @@ pub enum IntentType {
     PitRecommendation,
     PaceAnalysis,
     TyreStatus,
+    TyrePressuresStatus,
+    TrackConditionsStatus,
     PitPlanStatus,
     SessionSummary,
     CarLiveStatus,
     PositionStatus,
     LapTimeStatus,
     CornerTimeLoss,
+    SegmentTimeLoss,
+    TrackBenchmarkStatus,
+    ActiveSetupStatus,
+    OptimalStrategyQuery,
+    FuelSaveQuery,
+    TyreStintLifeQuery,
     Unknown,
 }
 
@@ -34,6 +47,10 @@ impl IntentType {
             Self::ConfirmPitStop => "CONFIRM_PIT_STOP",
             Self::CancelPitStop => "CANCEL_PIT_STOP",
             Self::PreparePitStop => "PREPARE_PIT_STOP",
+            Self::ApplyStrategyPitCommand => "APPLY_STRATEGY_PIT_COMMAND",
+            Self::RadioSilenceCommand => "RADIO_SILENCE_COMMAND",
+            Self::RadioResumeCommand => "RADIO_RESUME_COMMAND",
+            Self::RepeatLastMessage => "REPEAT_LAST_MESSAGE",
             Self::FuelRemaining => "FUEL_REMAINING",
             Self::LapsRemaining => "LAPS_REMAINING",
             Self::SessionRemaining => "SESSION_REMAINING",
@@ -41,12 +58,20 @@ impl IntentType {
             Self::PitRecommendation => "PIT_RECOMMENDATION",
             Self::PaceAnalysis => "PACE_ANALYSIS",
             Self::TyreStatus => "TYRE_STATUS",
+            Self::TyrePressuresStatus => "TYRE_PRESSURES_STATUS",
+            Self::TrackConditionsStatus => "TRACK_CONDITIONS_STATUS",
             Self::PitPlanStatus => "PIT_PLAN_STATUS",
             Self::SessionSummary => "SESSION_SUMMARY",
             Self::CarLiveStatus => "CAR_LIVE_STATUS",
             Self::PositionStatus => "POSITION_STATUS",
             Self::LapTimeStatus => "LAP_TIME_STATUS",
             Self::CornerTimeLoss => "CORNER_TIME_LOSS",
+            Self::SegmentTimeLoss => "SEGMENT_TIME_LOSS",
+            Self::TrackBenchmarkStatus => "TRACK_BENCHMARK_STATUS",
+            Self::ActiveSetupStatus => "ACTIVE_SETUP_STATUS",
+            Self::OptimalStrategyQuery => "OPTIMAL_STRATEGY_QUERY",
+            Self::FuelSaveQuery => "FUEL_SAVE_QUERY",
+            Self::TyreStintLifeQuery => "TYRE_STINT_LIFE_QUERY",
             Self::Unknown => "UNKNOWN",
         }
     }
@@ -67,6 +92,7 @@ pub struct ParsedIntent {
     pub category: MessageCategory,
     pub intent_type: IntentType,
     pub pit_params: PitParameters,
+    pub silence_laps: Option<i32>,
     pub raw_text: String,
     pub normalized_text: String,
     pub confidence: f32,
@@ -90,6 +116,32 @@ static CANCEL_RE: Lazy<Regex> = Lazy::new(|| {
         r"\b(cancela|cancelar|cancelado|aborta|abortar|anula|anular|olvida la parada|no entres|quedate fuera)\b",
     )
     .expect("valid cancel regex")
+});
+static RADIO_RESUME_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"\b(reactiva(r)?\s+(la\s+)?radio|activa(r)?\s+(la\s+)?radio|vuelve\s+a\s+hablar(me)?|quita(r)?\s+(el\s+)?silencio|fin\s+del?\s+silencio|hablame\s+de\s+nuevo)\b",
+    )
+    .expect("valid radio resume regex")
+});
+static RADIO_SILENCE_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"\b(silencio(\s+en\s+(la\s+)?radio|\s+por\s+\d+|\s+\d+\s+vueltas?)?|modo\s+silencio|callate|no\s+me\s+hables|cierra\s+(la\s+)?radio)\b",
+    )
+    .expect("valid radio silence regex")
+});
+static SILENCE_LAPS_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"\b(\d{1,2})\s*vueltas?\b").expect("valid silence laps regex"));
+static REPEAT_LAST_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"\b(repite(me)?(\s+eso|\s+lo\s+ultimo|\s+el\s+ultimo(\s+mensaje)?)?|que\s+dijiste|como\s+dijiste|vuelve\s+a\s+decir(lo)?|no\s+te\s+escuche|ultimo\s+mensaje)\b",
+    )
+    .expect("valid repeat regex")
+});
+static APPLY_STRATEGY_PIT_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"\b(aplica(r)?\s+(la\s+)?estrategia(\s+optima)?|carga(r)?\s+(la\s+)?estrategia\s+en\s+box(es)?|prepara(r)?\s+(la\s+)?parada\s+segun\s+(la\s+)?estrategia)\b",
+    )
+    .expect("valid apply strategy pit regex")
 });
 static PREPARE_1_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
@@ -145,12 +197,36 @@ static REPAIR_RE: Lazy<Regex> =
 static QUERY_RULES: Lazy<Vec<(IntentType, Regex)>> = Lazy::new(|| {
     vec![
         (
+            IntentType::OptimalStrategyQuery,
+            Regex::new(r"\b(mejor\s+estrategia|estrategia\s+optima|cual\s+es\s+la\s+(mejor\s+)?estrategia|compara(r)?\s+.*(paradas?|estrategias?)|con\s+que\s+estrategia\s+llego\s+antes|una\s+parada\s+o\s+dos|1\s+parada\s+o\s+2)\b").unwrap(),
+        ),
+        (
+            IntentType::FuelSaveQuery,
+            Regex::new(r"\b(cuanto\s+(tengo\s+que\s+|debo\s+)?ahorrar|ahorrar\s+(combustible|gasolina)|llego\s+ahorrando|puedo\s+llegar\s+(ahorrando|sin\s+parar)|objetivo\s+de\s+consumo|lift\s+and\s+coast|modo\s+ahorro)\b").unwrap(),
+        ),
+        (
+            IntentType::TyreStintLifeQuery,
+            Regex::new(r"\b(cuantas\s+vueltas\s+(aguantan|duran|me\s+quedan\s+de)\s+.*(gomas|neumaticos|ruedas)|que\s+rueda\s+(esta\s+)?(sufriendo|sufre|gasta|desgasta)\s+mas|rueda\s+limitante|cuando\s+llega\s+el\s+cliff|vida\s+(util\s+)?de\s+(las\s+)?(gomas|neumaticos))\b").unwrap(),
+        ),
+        (
             IntentType::PitPlanStatus,
             Regex::new(r"\b(cual es|como va|estado de)\b.*\b(parada|pit|plan)\b").unwrap(),
         ),
         (
             IntentType::PitRecommendation,
             Regex::new(r"\b((cuando|en que vueltas?)\b.*\b(box|boxes|entro|entrar|parar|parada|pit)|(recomiendas|recomienda)\b.*\b(box|boxes|parar|parada|entrar)|ventana de parada|pit window)\b").unwrap(),
+        ),
+        (
+            IntentType::ActiveSetupStatus,
+            Regex::new(r"\b(que\s+(setup|reglaje)\b|cuanto\s+vale\s+(el|este)\s+setup|estado\s+del\s+setup|setup\s+(activo|actual|cargado))\b").unwrap(),
+        ),
+        (
+            IntentType::TrackBenchmarkStatus,
+            Regex::new(r"\b(mejor\s+teorico|vueltas?\s+teoricas?|teorico|mi\s+record|record\s+personal|potencial(\s+de\s+mejora)?|cuanto\s+potencial(\s+tengo)?|cuanto\s+puedo\s+(mejorar|bajar))\b").unwrap(),
+        ),
+        (
+            IntentType::SegmentTimeLoss,
+            Regex::new(r"\b((en que|que|cual)\s+(segmento|sector|tramo).*p(?:i)?erd\w*|peor\s+(segmento|sector|tramo)|(segmento|sector|tramo)\s+(donde|en\s+el\s+que)\s+(?:estoy\s+)?p(?:i)?erd\w*|donde\s+pierdo\s+mas\s+por\s+(segmentos?|sectores?))\b").unwrap(),
         ),
         (
             IntentType::CornerTimeLoss,
@@ -171,6 +247,14 @@ static QUERY_RULES: Lazy<Vec<(IntentType, Regex)>> = Lazy::new(|| {
         (
             IntentType::FuelRemaining,
             Regex::new(r"\b(cuanto combustible|combustible|gasolina|fuel|consumo|cuantos litros|nivel de tanque|deposito)\b").unwrap(),
+        ),
+        (
+            IntentType::TyrePressuresStatus,
+            Regex::new(r"\b(como\s+estan\s+las\s+presiones|dime\s+las\s+presiones|presiones(\s+de\s+(neumaticos|gomas|ruedas))?|presion\s+de\s+(neumaticos|gomas|ruedas)|psi)\b").unwrap(),
+        ),
+        (
+            IntentType::TrackConditionsStatus,
+            Regex::new(r"\b(temperatura\s+de\s+(la\s+)?pista|como\s+esta\s+la\s+pista|condiciones\s+de\s+(la\s+)?pista|estado\s+de\s+(la\s+)?pista|grip|agarre(\s+de\s+pista)?|asfalto|temperatura\s+ambiente|como\s+esta\s+el\s+viento|viento\s+en\s+pista)\b").unwrap(),
         ),
         (
             IntentType::PaceAnalysis,
@@ -194,7 +278,7 @@ static QUERY_RULES: Lazy<Vec<(IntentType, Regex)>> = Lazy::new(|| {
         ),
         (
             IntentType::TyreStatus,
-            Regex::new(r"\b(neumaticos|desgaste|temperatura|temperaturas|presion|presiones|compuesto)\b").unwrap(),
+            Regex::new(r"\b(neumaticos|gomas|desgaste|temperatura|temperaturas|compuesto)\b").unwrap(),
         ),
         (
             IntentType::SessionSummary,
@@ -220,9 +304,69 @@ static FUZZY_PROTOTYPES: &[FuzzyPrototype] = &[
     ),
     (
         MessageCategory::Command,
+        IntentType::RadioSilenceCommand,
+        0.80,
+        &[("silencio", 2.6), ("radio", 1.2)],
+    ),
+    (
+        MessageCategory::Command,
+        IntentType::RepeatLastMessage,
+        0.80,
+        &[("repite", 2.4), ("mensaje", 1.2)],
+    ),
+    (
+        MessageCategory::Command,
+        IntentType::ApplyStrategyPitCommand,
+        0.79,
+        &[("aplica", 2.0), ("estrategia", 2.4)],
+    ),
+    (
+        MessageCategory::Query,
+        IntentType::OptimalStrategyQuery,
+        0.78,
+        &[("mejor", 1.5), ("estrategia", 2.5)],
+    ),
+    (
+        MessageCategory::Query,
+        IntentType::FuelSaveQuery,
+        0.78,
+        &[("ahorrar", 2.4), ("combustible", 1.6)],
+    ),
+    (
+        MessageCategory::Query,
+        IntentType::TyreStintLifeQuery,
+        0.78,
+        &[("aguantan", 2.3), ("gomas", 1.8)],
+    ),
+    (
+        MessageCategory::Command,
         IntentType::PreparePitStop,
         0.77,
         &[("prepara", 1.4), ("parada", 2.2)],
+    ),
+    (
+        MessageCategory::Command,
+        IntentType::ApplyStrategyPitCommand,
+        0.79,
+        &[("aplica", 2.0), ("estrategia", 2.4)],
+    ),
+    (
+        MessageCategory::Query,
+        IntentType::OptimalStrategyQuery,
+        0.78,
+        &[("mejor", 1.5), ("estrategia", 2.5)],
+    ),
+    (
+        MessageCategory::Query,
+        IntentType::FuelSaveQuery,
+        0.78,
+        &[("ahorrar", 2.4), ("combustible", 1.6)],
+    ),
+    (
+        MessageCategory::Query,
+        IntentType::TyreStintLifeQuery,
+        0.78,
+        &[("aguantan", 2.3), ("gomas", 1.8)],
     ),
     (
         MessageCategory::Command,
@@ -232,9 +376,33 @@ static FUZZY_PROTOTYPES: &[FuzzyPrototype] = &[
     ),
     (
         MessageCategory::Query,
+        IntentType::SegmentTimeLoss,
+        0.76,
+        &[("segmento", 2.4), ("pierdo", 1.6)],
+    ),
+    (
+        MessageCategory::Query,
         IntentType::CornerTimeLoss,
         0.75,
         &[("curva", 2.4), ("pierdo", 1.6), ("tiempo", 1.0)],
+    ),
+    (
+        MessageCategory::Query,
+        IntentType::TrackBenchmarkStatus,
+        0.77,
+        &[("mejor", 1.4), ("teorico", 2.4)],
+    ),
+    (
+        MessageCategory::Query,
+        IntentType::TyrePressuresStatus,
+        0.78,
+        &[("presiones", 2.6)],
+    ),
+    (
+        MessageCategory::Query,
+        IntentType::TrackConditionsStatus,
+        0.77,
+        &[("pista", 2.0), ("grip", 2.2)],
     ),
     (
         MessageCategory::Query,
@@ -381,6 +549,47 @@ fn extract_pit_params(normalized: &str) -> PitParameters {
     params
 }
 
+fn resolve_short_followup(
+    normalized: &str,
+    last_topic: Option<ConversationTopic>,
+) -> Option<IntentType> {
+    let trimmed = normalized.trim();
+    if !(trimmed.starts_with("y ") || trimmed.starts_with("que tal ") || trimmed.split_whitespace().count() <= 4) {
+        return None;
+    }
+
+    if trimmed.contains("presion") || trimmed.contains("psi") {
+        return Some(IntentType::TyrePressuresStatus);
+    }
+    if trimmed.contains("pista") || trimmed.contains("grip") || trimmed.contains("agarre") {
+        return Some(IntentType::TrackConditionsStatus);
+    }
+    if trimmed.contains("segmento") || trimmed.contains("sector") {
+        return Some(IntentType::SegmentTimeLoss);
+    }
+    if trimmed.contains("teorico") || trimmed.contains("potencial") {
+        return Some(IntentType::TrackBenchmarkStatus);
+    }
+    if trimmed.contains("estrategia") {
+        return Some(IntentType::OptimalStrategyQuery);
+    }
+    if trimmed.contains("ahorr") {
+        return Some(IntentType::FuelSaveQuery);
+    }
+    if trimmed == "y cuantas vueltas" || trimmed == "cuantas vueltas" {
+        return match last_topic {
+            Some(ConversationTopic::Position) => Some(IntentType::SessionRemaining),
+            _ => Some(IntentType::LapsRemaining),
+        };
+    }
+    if (trimmed == "y atras" || trimmed == "y adelante" || trimmed == "y el lider")
+        && last_topic == Some(ConversationTopic::Position)
+    {
+        return Some(IntentType::GapStatus);
+    }
+    None
+}
+
 fn match_fuzzy_prototype(normalized: &str) -> Option<(MessageCategory, IntentType, f32)> {
     let tokens: Vec<&str> = normalized.split_whitespace().collect();
     if tokens.is_empty() {
@@ -398,12 +607,20 @@ fn match_fuzzy_prototype(normalized: &str) -> Option<(MessageCategory, IntentTyp
 }
 
 pub fn parse_driver_message(raw_text: &str) -> ParsedIntent {
+    parse_driver_message_with_context(raw_text, None)
+}
+
+pub fn parse_driver_message_with_context(
+    raw_text: &str,
+    last_topic: Option<ConversationTopic>,
+) -> ParsedIntent {
     let cleaned = raw_text.trim().to_string();
     if cleaned.is_empty() {
         return ParsedIntent {
             category: MessageCategory::Query,
             intent_type: IntentType::Unknown,
             pit_params: PitParameters::default(),
+            silence_laps: None,
             raw_text: cleaned,
             normalized_text: String::new(),
             confidence: 0.0,
@@ -413,12 +630,54 @@ pub fn parse_driver_message(raw_text: &str) -> ParsedIntent {
 
     let normalized = normalize_spanish(&cleaned);
 
-    // Stage 1: Exact / Phonetic-Canonicalized Deterministic Rules
+    // Stage 1: Exact / Phonetic-Canonicalized Deterministic Commands
+    if RADIO_RESUME_RE.is_match(&normalized) {
+        return ParsedIntent {
+            category: MessageCategory::Command,
+            intent_type: IntentType::RadioResumeCommand,
+            pit_params: PitParameters::default(),
+            silence_laps: None,
+            raw_text: cleaned,
+            normalized_text: normalized,
+            confidence: 1.0,
+            match_method: "exact",
+        };
+    }
+    if RADIO_SILENCE_RE.is_match(&normalized) {
+        let silence_laps = SILENCE_LAPS_RE
+            .captures(&normalized)
+            .and_then(|c| c.get(1))
+            .and_then(|m| m.as_str().parse::<i32>().ok())
+            .filter(|&v| (1..=50).contains(&v));
+        return ParsedIntent {
+            category: MessageCategory::Command,
+            intent_type: IntentType::RadioSilenceCommand,
+            pit_params: PitParameters::default(),
+            silence_laps,
+            raw_text: cleaned,
+            normalized_text: normalized,
+            confidence: 1.0,
+            match_method: "exact",
+        };
+    }
+    if REPEAT_LAST_RE.is_match(&normalized) {
+        return ParsedIntent {
+            category: MessageCategory::Command,
+            intent_type: IntentType::RepeatLastMessage,
+            pit_params: PitParameters::default(),
+            silence_laps: None,
+            raw_text: cleaned,
+            normalized_text: normalized,
+            confidence: 1.0,
+            match_method: "exact",
+        };
+    }
     if CANCEL_RE.is_match(&normalized) {
         return ParsedIntent {
             category: MessageCategory::Command,
             intent_type: IntentType::CancelPitStop,
             pit_params: PitParameters::default(),
+            silence_laps: None,
             raw_text: cleaned,
             normalized_text: normalized,
             confidence: 1.0,
@@ -430,6 +689,19 @@ pub fn parse_driver_message(raw_text: &str) -> ParsedIntent {
             category: MessageCategory::Command,
             intent_type: IntentType::ConfirmPitStop,
             pit_params: PitParameters::default(),
+            silence_laps: None,
+            raw_text: cleaned,
+            normalized_text: normalized,
+            confidence: 1.0,
+            match_method: "exact",
+        };
+    }
+    if APPLY_STRATEGY_PIT_RE.is_match(&normalized) {
+        return ParsedIntent {
+            category: MessageCategory::Command,
+            intent_type: IntentType::ApplyStrategyPitCommand,
+            pit_params: PitParameters::default(),
+            silence_laps: None,
             raw_text: cleaned,
             normalized_text: normalized,
             confidence: 1.0,
@@ -446,18 +718,35 @@ pub fn parse_driver_message(raw_text: &str) -> ParsedIntent {
             category: MessageCategory::Command,
             intent_type: IntentType::PreparePitStop,
             pit_params,
+            silence_laps: None,
             raw_text: cleaned,
             normalized_text: normalized,
             confidence: 1.0,
             match_method: "exact",
         };
     }
+
+    // Conversational short follow-ups ("¿Y las presiones?", "¿Y cuántas vueltas?")
+    if let Some(followup_intent) = resolve_short_followup(&normalized, last_topic) {
+        return ParsedIntent {
+            category: MessageCategory::Query,
+            intent_type: followup_intent,
+            pit_params: PitParameters::default(),
+            silence_laps: None,
+            raw_text: cleaned,
+            normalized_text: normalized,
+            confidence: 0.96,
+            match_method: "context_followup",
+        };
+    }
+
     for (intent_type, regex) in QUERY_RULES.iter() {
         if regex.is_match(&normalized) {
             return ParsedIntent {
                 category: MessageCategory::Query,
                 intent_type: *intent_type,
                 pit_params: PitParameters::default(),
+                silence_laps: None,
                 raw_text: cleaned,
                 normalized_text: normalized,
                 confidence: 1.0,
@@ -473,10 +762,19 @@ pub fn parse_driver_message(raw_text: &str) -> ParsedIntent {
         } else {
             PitParameters::default()
         };
+        let silence_laps = if intent_type == IntentType::RadioSilenceCommand {
+            SILENCE_LAPS_RE
+                .captures(&normalized)
+                .and_then(|c| c.get(1))
+                .and_then(|m| m.as_str().parse::<i32>().ok())
+        } else {
+            None
+        };
         return ParsedIntent {
             category,
             intent_type,
             pit_params,
+            silence_laps,
             raw_text: cleaned,
             normalized_text: normalized,
             confidence: score,
@@ -488,6 +786,7 @@ pub fn parse_driver_message(raw_text: &str) -> ParsedIntent {
         category: MessageCategory::Query,
         intent_type: IntentType::Unknown,
         pit_params: PitParameters::default(),
+        silence_laps: None,
         raw_text: cleaned,
         normalized_text: normalized,
         confidence: 0.0,
@@ -516,8 +815,65 @@ mod tests {
     }
 
     #[test]
+    fn resolves_new_technical_queries_short_memory_and_radio_silence() {
+        assert_eq!(
+            parse_driver_message("¿Cuál es mi Mejor Teórico y cuánto potencial tengo?").intent_type,
+            IntentType::TrackBenchmarkStatus
+        );
+        assert_eq!(
+            parse_driver_message("¿Cómo están las presiones?").intent_type,
+            IntentType::TyrePressuresStatus
+        );
+        assert_eq!(
+            parse_driver_message("¿Temperatura de pista y grip?").intent_type,
+            IntentType::TrackConditionsStatus
+        );
+        assert_eq!(
+            parse_driver_message("¿En qué segmento pierdo más?").intent_type,
+            IntentType::SegmentTimeLoss
+        );
+        assert_eq!(
+            parse_driver_message("Repíteme el último mensaje").intent_type,
+            IntentType::RepeatLastMessage
+        );
+
+        let silence = parse_driver_message("Silencio en radio por dos vueltas");
+        assert_eq!(silence.intent_type, IntentType::RadioSilenceCommand);
+        assert_eq!(silence.silence_laps, Some(2));
+
+        let resume = parse_driver_message("Reactiva la radio");
+        assert_eq!(resume.intent_type, IntentType::RadioResumeCommand);
+
+        // Conversational follow-up disambiguation using previous topic
+        let f_press = parse_driver_message_with_context("¿Y las presiones?", Some(ConversationTopic::Tyres));
+        assert_eq!(f_press.intent_type, IntentType::TyrePressuresStatus);
+
+        let f_laps_fuel = parse_driver_message_with_context("¿Y cuántas vueltas?", Some(ConversationTopic::Fuel));
+        assert_eq!(f_laps_fuel.intent_type, IntentType::LapsRemaining);
+
+        let f_laps_pos = parse_driver_message_with_context("¿Y cuántas vueltas?", Some(ConversationTopic::Position));
+        assert_eq!(f_laps_pos.intent_type, IntentType::SessionRemaining);
+
+        assert_eq!(
+            parse_driver_message("¿Cuál es la mejor estrategia?").intent_type,
+            IntentType::OptimalStrategyQuery
+        );
+        assert_eq!(
+            parse_driver_message("¿Cuánto tengo que ahorrar para no parar?").intent_type,
+            IntentType::FuelSaveQuery
+        );
+        assert_eq!(
+            parse_driver_message("¿Cuántas vueltas aguantan estas gomas?").intent_type,
+            IntentType::TyreStintLifeQuery
+        );
+        assert_eq!(
+            parse_driver_message("Aplica la estrategia óptima en boxes").intent_type,
+            IntentType::ApplyStrategyPitCommand
+        );
+    }
+
+    #[test]
     fn resolves_real_session_queries_and_phonetic_asr_corruptions() {
-        // Exact queries observed in user's live fda_sessions.db logs
         assert_eq!(
             parse_driver_message("cual es mi posicion en pista").intent_type,
             IntentType::PositionStatus
@@ -536,13 +892,11 @@ mod tests {
         assert_eq!(noisy_pit.pit_params.fuel_to_add_liters, Some(50.0));
         assert_eq!(noisy_pit.pit_params.compound.as_deref(), Some("Dry"));
 
-        // Implicit liters ("pon cincuenta de gasolina y blandos")
         let implicit_liters = parse_driver_message("pon cincuenta de gasolina y blandos");
         assert_eq!(implicit_liters.intent_type, IntentType::PreparePitStop);
         assert_eq!(implicit_liters.pit_params.fuel_to_add_liters, Some(50.0));
         assert_eq!(implicit_liters.pit_params.compound.as_deref(), Some("Soft"));
 
-        // Severe phonetic corruption handled by Stage 2 fuzzy phonetic matcher
         let distorted_fuel = parse_driver_message("kuanto komvustivle keda");
         assert_eq!(distorted_fuel.intent_type, IntentType::FuelRemaining);
         assert_eq!(distorted_fuel.match_method, "phonetic_fuzzy");

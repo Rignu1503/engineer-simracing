@@ -516,10 +516,10 @@ describe("FDA Race Engineer integration & acceptance panels", () => {
   });
 
   describe("RadioPanel", () => {
-    it("disables mute button when settings is null, preserves replay simulatorSource on mute, and sends full quick prompt queries", async () => {
+    it("disables mute button when settings is null, updates tts_muted cleanly, and sends full quick prompt queries", async () => {
       useEngineerStore.setState({
         settings: null,
-        simulatorSource: "replay",
+        simulatorSource: "assetto_corsa",
       });
 
       const { rerender } = render(<RadioPanel />);
@@ -528,20 +528,24 @@ describe("FDA Race Engineer integration & acceptance panels", () => {
 
       const settings = makeSettings({ simulator_source: "assetto_corsa", tts_muted: false });
       act(() => {
-        useEngineerStore.setState({ settings, simulatorSource: "replay" });
+        useEngineerStore.setState({ settings, simulatorSource: "assetto_corsa" });
       });
       rerender(<RadioPanel />);
 
       const enabledMuteBtn = screen.getByRole("button", { name: "Silenciar voz" });
       expect(enabledMuteBtn).toBeEnabled();
 
-      invokeMock.mockResolvedValueOnce({ ...settings, simulator_source: "replay", tts_muted: true });
+      invokeMock.mockResolvedValueOnce({
+        ...settings,
+        simulator_source: "assetto_corsa",
+        tts_muted: true,
+      });
       fireEvent.click(enabledMuteBtn);
 
       await waitFor(() => {
         expect(invokeMock).toHaveBeenCalledWith("update_config", {
           settings: expect.objectContaining({
-            simulator_source: "replay",
+            simulator_source: "assetto_corsa",
             tts_muted: true,
           }),
         });
@@ -567,6 +571,40 @@ describe("FDA Race Engineer integration & acceptance panels", () => {
           expect(btn).toBeEnabled();
         });
       }
+
+      // Toggle 1-click IA Local ON/OFF button directly from RadioPanel
+      const llmToggle = screen.getByTestId("radio-llm-toggle-btn");
+      expect(llmToggle).toHaveTextContent("IA OFF");
+      invokeMock.mockResolvedValueOnce({
+        enabled: true,
+        server_warm: true,
+        assets_ready: true,
+        server_exe_path: null,
+        model_path: null,
+        model_label: "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+        expected_models_dir: "models\\llm",
+        last_latency_ms: 210,
+        last_error: null,
+      });
+      fireEvent.click(llmToggle);
+      await waitFor(() => {
+        expect(invokeMock).toHaveBeenCalledWith("set_local_llm_enabled", { enabled: true });
+        expect(screen.getByTestId("radio-llm-toggle-btn")).toHaveTextContent("IA ON");
+      });
+
+      // Open VoiceCommandsPopover and dispatch a new technical phrase in 1 click
+      fireEvent.click(
+        screen.getByRole("button", { name: "Ver oraciones disponibles para el ingeniero" }),
+      );
+      expect(screen.getByTestId("voice-commands-popover")).toBeInTheDocument();
+      invokeMock.mockResolvedValueOnce({ reply: "PSI OK", intent_type: "TYRE_PRESSURES_STATUS" });
+      fireEvent.click(screen.getByRole("button", { name: "¿Cómo están las presiones?" }));
+      await waitFor(() => {
+        expect(invokeMock).toHaveBeenCalledWith("send_driver_message", {
+          text: "¿Cómo están las presiones?",
+          origin: "TEXT",
+        });
+      });
     });
   });
 
@@ -608,12 +646,12 @@ describe("FDA Race Engineer integration & acceptance panels", () => {
       });
     });
 
-    it("validates empty compounds, shows Guardar perfil feedback, preserves replay source, and resists 10 Hz background clobbering", async () => {
+    it("validates empty compounds, shows Guardar perfil feedback, and resists 10 Hz background clobbering", async () => {
       const settings = makeSettings({ simulator_source: "assetto_corsa", driver_name: "Piloto FDA" });
       useEngineerStore.setState({
         isSettingsOpen: true,
         settings,
-        simulatorSource: "replay",
+        simulatorSource: "assetto_corsa",
         telemetry: makeTelemetry({ car_model: "ks_porsche_911_gt3_r" }),
       });
 
@@ -662,16 +700,15 @@ describe("FDA Race Engineer integration & acceptance panels", () => {
       expect(driverInput.value).toBe("Carlos Sainz FDA");
       expect(carInput.value).toBe("ks_porsche_911_gt3_r");
 
-      // Saving settings preserves live simulatorSource ("replay")
       invokeMock.mockResolvedValueOnce(
-        makeSettings({ simulator_source: "replay", driver_name: "Carlos Sainz FDA" }),
+        makeSettings({ simulator_source: "assetto_corsa", driver_name: "Carlos Sainz FDA" }),
       );
       fireEvent.click(screen.getByRole("button", { name: /Guardar cambios/i }));
 
       await waitFor(() => {
         expect(invokeMock).toHaveBeenCalledWith("update_config", {
           settings: expect.objectContaining({
-            simulator_source: "replay",
+            simulator_source: "assetto_corsa",
             driver_name: "Carlos Sainz FDA",
           }),
         });

@@ -1,10 +1,37 @@
-import { AlertTriangle, Check, Fuel } from "lucide-react";
-import { useFuelTelemetry, useStrategy, useTelemetry } from "../state/useEngineerStore";
+import { AlertTriangle, Check, Fuel, Leaf, Wrench } from "lucide-react";
+import { useState } from "react";
+import { engineerApi } from "../services/api";
+import {
+  useEngineerStore,
+  useFuelTelemetry,
+  useStrategy,
+  useTelemetry,
+} from "../state/useEngineerStore";
+import { getCompoundStyle } from "./strategy/compoundColors";
 
 export function FuelStrategyPanel() {
   const strategy = useStrategy();
   const fuelMeta = useFuelTelemetry();
   const telemetry = useTelemetry();
+  const setLastError = useEngineerStore((s) => s.setLastError);
+  const [isSyncingPit, setIsSyncingPit] = useState(false);
+
+  const handleQuickApplyToPit = async (planId?: string | null) => {
+    if (isSyncingPit) return;
+    setIsSyncingPit(true);
+    setLastError(null);
+    try {
+      await engineerApi.applyStrategyToPitStop(planId ?? null);
+    } catch (err) {
+      setLastError(
+        err instanceof Error ? err.message : "No se pudo cargar la estrategia en el box.",
+      );
+    } finally {
+      setIsSyncingPit(false);
+    }
+  };
+
+  const tactical = strategy?.tactical_advice ?? null;
 
   const metrics = strategy?.fuel_metrics;
   const maxFuel = fuelMeta.maxFuelLiters;
@@ -210,11 +237,38 @@ export function FuelStrategyPanel() {
 
           <div className="rounded-[4px] border border-[rgb(255_255_255/10%)] bg-[#1f1f1f] px-2.5 py-1.5">
             <dt className="text-xs text-[#a8a8a8]">Parada óptima</dt>
-            <dd className="tabular mt-0.5 text-[15px] font-semibold text-white">
-              {recommendedLap !== null ? `Vuelta ${recommendedLap}` : "--"}
+            <dd className="tabular mt-0.5 flex items-center justify-between gap-1 text-[15px] font-semibold text-white">
+              <span>{recommendedLap !== null ? `Vuelta ${recommendedLap}` : "--"}</span>
+              {tactical?.limiting_wheel && tactical.estimated_tyre_laps_left !== null ? (
+                <span
+                  title="Vida segura restante de la rueda más exigida"
+                  className="rounded border border-[rgb(255_255_255/12%)] bg-[#161616] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#a8a8a8]"
+                >
+                  {tactical.limiting_wheel} ~{tactical.estimated_tyre_laps_left.toFixed(0)}v
+                </span>
+              ) : null}
             </dd>
           </div>
         </dl>
+
+        {/* Live Tactical Alerts: Lift & Coast Fuel Save or Real-vs-Practice Wear Drift */}
+        {tactical?.fuel_save?.is_viable ? (
+          <div
+            data-testid="fuel-save-banner"
+            className="flex items-start gap-2 rounded-[4px] border border-[#10b981]/35 bg-[#10b981]/10 px-3 py-2 text-xs text-[#d1fae5]"
+          >
+            <Leaf className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#10b981]" strokeWidth={1.75} />
+            <span>{tactical.fuel_save.summary}</span>
+          </div>
+        ) : tactical?.wear_drift_warning ? (
+          <div
+            data-testid="wear-drift-banner"
+            className="flex items-start gap-2 rounded-[4px] border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-3 py-2 text-xs text-[#fde68a]"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#f59e0b]" strokeWidth={1.75} />
+            <span>{tactical.wear_drift_warning}</span>
+          </div>
+        ) : null}
 
         {/* Dynamic Race Timeline */}
         {showTimeline ? (
@@ -311,24 +365,68 @@ export function FuelStrategyPanel() {
 
                   return (
                     <tr
-                      key={opt.stops}
+                      key={opt.plan_id ?? opt.stops}
                       className={
                         isPreferred
                           ? "border-l-2 border-l-[#10b981] bg-[#10b981]/10 font-semibold text-white"
                           : "text-[#a8a8a8]"
                       }
                     >
-                      <td className="px-2.5 py-1.5 text-white">{opt.label}</td>
+                      <td className="px-2.5 py-1.5 text-white">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span>{opt.label}</span>
+                          {opt.compounds_sequence && opt.compounds_sequence.length > 0 ? (
+                            <span className="inline-flex items-center gap-0.5">
+                              {opt.compounds_sequence.map((c, idx) => {
+                                const st = getCompoundStyle(c);
+                                return (
+                                  <span
+                                    key={`${c}-${idx}`}
+                                    className={`rounded border px-1 text-[9px] font-bold ${st.badgeBg} ${st.badgeBorder} ${st.badgeText}`}
+                                  >
+                                    {st.shortCode}
+                                  </span>
+                                );
+                              })}
+                            </span>
+                          ) : null}
+                        </div>
+                      </td>
                       <td className="tabular px-2.5 py-1.5 text-white">{lapCell}</td>
                       <td className="tabular px-2.5 py-1.5">{fuelCell}</td>
                       <td className="px-2.5 py-1.5">
-                        <span
-                          className={`font-semibold ${
-                            opt.is_feasible ? "text-[#10b981]" : "text-[#ff8986]"
-                          }`}
-                        >
-                          {opt.is_feasible ? "Viable" : "No viable"}
-                        </span>
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span
+                            className={`tabular font-semibold ${
+                              !opt.is_feasible
+                                ? "text-[#ff8986]"
+                                : opt.delta_vs_best_ms === 0
+                                  ? "text-[#10b981]"
+                                  : "text-white"
+                            }`}
+                          >
+                            {!opt.is_feasible
+                              ? "No viable"
+                              : opt.delta_vs_best_ms === 0
+                                ? "Óptima"
+                                : opt.delta_vs_best_ms !== null &&
+                                    opt.delta_vs_best_ms !== undefined
+                                  ? `+${(opt.delta_vs_best_ms / 1000).toFixed(1)} s`
+                                  : "Viable"}
+                          </span>
+                          {opt.is_feasible && opt.stops > 0 ? (
+                            <button
+                              type="button"
+                              disabled={isSyncingPit}
+                              onClick={() => void handleQuickApplyToPit(opt.plan_id)}
+                              title="Precargar parada de esta estrategia en Próxima Parada"
+                              className="btn-base btn-secondary min-h-6 gap-1 px-1.5 py-0 text-[10px]"
+                            >
+                              <Wrench className="h-2.5 w-2.5" strokeWidth={1.7} />
+                              <span>Box</span>
+                            </button>
+                          ) : null}
+                        </div>
                       </td>
                     </tr>
                   );

@@ -1,8 +1,10 @@
 pub mod analysis_service;
+pub mod benchmark_models;
 pub mod diagnostics;
 pub mod errors;
 pub mod models;
 pub mod polling_worker;
 pub mod runtime;
 pub mod shared_state;
+pub mod strategy_service;
 pub mod voice_controller;

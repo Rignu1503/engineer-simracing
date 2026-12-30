@@ -38,6 +38,12 @@ impl ConfigStore {
         })
     }
 
+    pub fn config_dir(&self) -> &Path {
+        self.settings_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+    }
+
     pub fn load_settings(&self) -> Result<AppSettings, DomainError> {
         if !self.settings_path.is_file() {
             let defaults = AppSettings::default();
@@ -58,6 +64,8 @@ impl ConfigStore {
             let _ = self.save_settings(&loaded);
         }
         loaded.mic_gain_boost_db = loaded.mic_gain_boost_db.clamp(0.0, 18.0);
+        loaded.llm_max_tokens = loaded.llm_max_tokens.clamp(32, 220);
+        loaded.llm_timeout_ms = loaded.llm_timeout_ms.clamp(800, 8000);
         Ok(loaded)
     }
 
@@ -65,6 +73,8 @@ impl ConfigStore {
         let mut normalized = settings.clone();
         normalized.config_version = CURRENT_CONFIG_VERSION;
         normalized.mic_gain_boost_db = normalized.mic_gain_boost_db.clamp(0.0, 18.0);
+        normalized.llm_max_tokens = normalized.llm_max_tokens.clamp(32, 220);
+        normalized.llm_timeout_ms = normalized.llm_timeout_ms.clamp(800, 8000);
         normalized.audio_input_device = normalized
             .audio_input_device
             .as_deref()

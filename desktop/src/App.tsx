@@ -1,10 +1,11 @@
-import { AlertCircle, Flag, Gauge, Route, Shield, X } from "lucide-react";
+import { AlertCircle, Flag, Gauge, Layers, Route, Shield, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { AnalysisWorkspace } from "./components/analysis/AnalysisWorkspace";
 import { FuelStrategyPanel } from "./components/FuelStrategyPanel";
 import { PitStopPanel } from "./components/PitStopPanel";
 import { RadioPanel } from "./components/RadioPanel";
 import { SettingsDrawer } from "./components/SettingsDrawer";
+import { StrategyWorkspace } from "./components/strategy/StrategyWorkspace";
 import { TelemetryStrip } from "./components/TelemetryStrip";
 import { TopControlBar } from "./components/TopControlBar";
 import { TyresConditionsPanel } from "./components/TyresConditionsPanel";
@@ -21,7 +22,7 @@ export function App() {
   const applySnapshot = useEngineerStore((s) => s.applySnapshot);
   const connectionState = useConnectionState();
   const liveCorner = useEngineerStore((s) => s.snapshot?.live_corner_feedback ?? null);
-  const [activeTab, setActiveTab] = useState<"live" | "analysis">("live");
+  const [activeTab, setActiveTab] = useState<"live" | "strategy" | "analysis">("live");
 
   useEffect(() => {
     let isCancelled = false;
@@ -49,33 +50,18 @@ export function App() {
           dot: "bg-[#10b981]",
           source: "Assetto Corsa · Telemetría en vivo",
         }
-      : connectionState === "REPLAY"
-        ? {
-            text: "Repetición",
-            cls: "border-[#f59e0b]/30 bg-[#f59e0b]/10 text-[#f59e0b]",
-            dot: "bg-[#f59e0b]",
-            source: "FDA Replay · Datos grabados",
-          }
-        : {
-            text: "En espera",
-            cls: "border-[rgb(255_255_255/12%)] bg-[#1f1f1f] text-[#a8a8a8]",
-            dot: "bg-[#a8a8a8]",
-            source: "Assetto Corsa · Sin conexión",
-          };
+      : {
+          text: "En espera",
+          cls: "border-[rgb(255_255_255/12%)] bg-[#1f1f1f] text-[#a8a8a8]",
+          dot: "bg-[#a8a8a8]",
+          source: "Assetto Corsa · Sin conexión",
+        };
 
   return (
-    <div
-      className={`flex min-h-screen flex-col border-t-2 border-[#e10600] bg-[#0b0b0b] text-white ${
-        activeTab === "live" ? "lg:h-screen lg:overflow-hidden" : ""
-      }`}
-    >
+    <div className="flex min-h-screen flex-col border-t-2 border-[#e10600] bg-[#0b0b0b] text-white">
       <TopControlBar />
 
-      <main
-        className={`mx-auto flex w-full max-w-[1640px] flex-1 min-h-0 flex-col gap-2.5 px-4 pt-2.5 sm:px-6 ${
-          activeTab === "live" ? "pb-2" : "pb-6"
-        }`}
-      >
+      <main className="mx-auto flex w-full max-w-[1640px] flex-1 flex-col gap-3 px-4 pt-2.5 pb-5 sm:px-6">
         {!backendOnline ? (
           <div
             data-testid="offline-banner"
@@ -132,6 +118,20 @@ export function App() {
               <button
                 type="button"
                 role="tab"
+                aria-selected={activeTab === "strategy"}
+                onClick={() => setActiveTab("strategy")}
+                className={`btn-base gap-1.5 px-2.5 py-1 text-xs ${
+                  activeTab === "strategy"
+                    ? "bg-[#E10600] text-white"
+                    : "text-[#A8A8A8] hover:text-white"
+                }`}
+              >
+                <Layers className="h-3.5 w-3.5" strokeWidth={1.5} />
+                <span>Estrategia</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
                 aria-selected={activeTab === "analysis"}
                 onClick={() => setActiveTab("analysis")}
                 className={`btn-base gap-1.5 px-2.5 py-1 text-xs ${
@@ -180,19 +180,21 @@ export function App() {
           <>
             <TelemetryStrip />
 
-            {/* Exact Figma Make asymmetric 2-column pit-wall grid */}
-            <div className="grid flex-1 min-h-0 items-stretch gap-3 lg:grid-cols-[minmax(0,1.63fr)_minmax(0,1fr)]">
-              <div className="grid min-h-0 content-stretch gap-2.5 lg:grid-rows-[minmax(0,1.36fr)_minmax(0,1fr)]">
+            {/* Asymmetric 2-column pit-wall grid with natural page scroll + internal chat scroll */}
+            <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1.63fr)_minmax(0,1fr)]">
+              <div className="flex min-w-0 flex-col gap-3">
                 <FuelStrategyPanel />
                 <TyresConditionsPanel />
               </div>
 
-              <div className="grid min-h-0 min-w-0 content-stretch gap-2.5 lg:grid-rows-[auto_minmax(0,1fr)]">
+              <div className="flex min-w-0 flex-col gap-3">
                 <PitStopPanel />
                 <RadioPanel />
               </div>
             </div>
           </>
+        ) : activeTab === "strategy" ? (
+          <StrategyWorkspace onNavigateToLive={() => setActiveTab("live")} />
         ) : (
           <AnalysisWorkspace />
         )}

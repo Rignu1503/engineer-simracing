@@ -398,7 +398,7 @@ describe("useEngineerStore 10 Hz snapshot optimization & selectors", () => {
 
   it("synchronizes settings.simulator_source and tts_muted from snapshot without clobbering matching refs", () => {
     // When settings is null, remains null
-    useEngineerStore.getState().applySnapshot(makeSnapshot({ simulator_source: "replay" }));
+    useEngineerStore.getState().applySnapshot(makeSnapshot({ simulator_source: "assetto_corsa" }));
     expect(useEngineerStore.getState().settings).toBeNull();
 
     // Set initial settings matching snapshot -> reference preserved
@@ -410,15 +410,15 @@ describe("useEngineerStore 10 Hz snapshot optimization & selectors", () => {
     useEngineerStore.getState().applySnapshot(matchingSnap);
     expect(useEngineerStore.getState().settings).toBe(initialSettings);
 
-    // Divergent simulator_source & tts_muted -> settings synced, other fields kept
-    const replayMutedSnap = makeSnapshot({ simulator_source: "replay" });
-    replayMutedSnap.voice.is_muted = true;
-    useEngineerStore.getState().applySnapshot(replayMutedSnap);
+    // Divergent tts_muted -> settings synced, other fields kept
+    const mutedSnap = makeSnapshot({ simulator_source: "assetto_corsa" });
+    mutedSnap.voice.is_muted = true;
+    useEngineerStore.getState().applySnapshot(mutedSnap);
 
     const synced = useEngineerStore.getState().settings;
     expect(synced).not.toBe(initialSettings);
     expect(synced).toMatchObject({
-      simulator_source: "replay",
+      simulator_source: "assetto_corsa",
       tts_muted: true,
       driver_name: "Piloto FDA",
       ptt_hotkey: "f8",
@@ -427,8 +427,8 @@ describe("useEngineerStore 10 Hz snapshot optimization & selectors", () => {
 
   it("falls back to snapshot slices in selector hooks on partial setState({ snapshot })", () => {
     const snap = makeSnapshot({
-      connection_state: "REPLAY",
-      simulator_source: "replay",
+      connection_state: "CONNECTED",
+      simulator_source: "assetto_corsa",
       compounds_source: "MANUAL_PROFILE",
       available_compounds: ["SuperSoft", "Hard"],
     });
@@ -454,8 +454,8 @@ describe("useEngineerStore 10 Hz snapshot optimization & selectors", () => {
       useEngineerStore.setState({ snapshot: snap });
     });
 
-    expect(result.current.connectionState).toBe("REPLAY");
-    expect(result.current.simulatorSource).toBe("replay");
+    expect(result.current.connectionState).toBe("CONNECTED");
+    expect(result.current.simulatorSource).toBe("assetto_corsa");
     expect(result.current.capabilities).toBe(snap.capabilities);
     expect(result.current.telemetry).toBe(snap.telemetry);
     expect(result.current.pace).toBe(snap.pace);
