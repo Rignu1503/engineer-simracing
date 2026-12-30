@@ -21,6 +21,8 @@ pub fn build_query_reply(intent: IntentType, state: &EngineerStateSnapshot) -> S
     match intent {
         IntentType::FuelRemaining => build_fuel_reply(state),
         IntentType::LapsRemaining => build_laps_reply(state),
+        IntentType::SessionRemaining => build_session_remaining_reply(state),
+        IntentType::GapStatus => build_gap_reply(state),
         IntentType::PitRecommendation => build_pit_recommendation_reply(state),
         IntentType::PaceAnalysis => build_pace_reply(state),
         IntentType::TyreStatus => build_tyre_reply(state),
@@ -33,7 +35,7 @@ pub fn build_query_reply(intent: IntentType, state: &EngineerStateSnapshot) -> S
             "Necesito una vuelta limpia completada con trazada para comparar en qué curva pierdes tiempo."
                 .to_string()
         }
-        _ => "No entendí la consulta. Pregunta por combustible, vueltas restantes, ritmo, velocidad, posición, neumáticos, en qué curva pierdes tiempo, o di 'prepara una parada con Medium y 35 litros'.".to_string(),
+        _ => "No entendí la consulta. Pregunta por combustible, cuánto falta de carrera, vueltas de autonomía, ritmo, velocidad, posición, neumáticos, en qué curva pierdes tiempo, o di 'prepara una parada con Medium y 35 litros'.".to_string(),
     }
 }
 
@@ -81,6 +83,72 @@ fn build_position_reply(state: &EngineerStateSnapshot) -> String {
     }
     reply.push('.');
     reply
+}
+
+fn build_session_remaining_reply(state: &EngineerStateSnapshot) -> String {
+    let Some(frame) = state.telemetry.as_ref() else {
+        return "Sin conexión con el simulador para consultar lo que resta de sesión.".to_string();
+    };
+
+    if frame.is_timed_race || frame.session_time_left_s > 0.5 {
+        let secs = frame.session_time_left_s.max(0.0).round() as u64;
+        let mins = secs / 60;
+        let rem_s = secs % 60;
+        let extra = if frame.has_extra_lap {
+            " más una vuelta extra"
+        } else {
+            ""
+        };
+        let mut reply = format!(
+            "{}Quedan {mins} minutos y {rem_s:02} segundos para el final{extra}.",
+            source_prefix(state)
+        );
+        if let Some(est_laps) = state.strategy.laps_remaining_est {
+            reply.push_str(&format!(" Estimamos unas {est_laps:.1} vueltas restantes."));
+        }
+        return reply;
+    }
+
+    if frame.total_laps > 0 {
+        let remaining = (frame.total_laps - frame.completed_laps).max(0);
+        return format!(
+            "{}Faltan {remaining} vueltas para el final; estás en la vuelta {} de {}.",
+            source_prefix(state),
+            (frame.completed_laps + 1).min(frame.total_laps),
+            frame.total_laps
+        );
+    }
+
+    format!(
+        "{}Sesión abierta sin límite fijo de vueltas ni tiempo. Llevas {} vueltas completadas.",
+        source_prefix(state),
+        frame.completed_laps
+    )
+}
+
+fn build_gap_reply(state: &EngineerStateSnapshot) -> String {
+    let Some(frame) = state.telemetry.as_ref() else {
+        return "Sin conexión con el simulador.".to_string();
+    };
+    if frame.position == 1 {
+        return format!(
+            "{}Lideras la sesión en P1, vuelta {}.",
+            source_prefix(state),
+            frame.completed_laps + 1
+        );
+    }
+    if frame.position > 1 {
+        return format!(
+            "{}Vas en P{}, vuelta {}. Shared Memory estándar de Assetto Corsa no expone el intervalo exacto en segundos con el líder.",
+            source_prefix(state),
+            frame.position,
+            frame.completed_laps + 1
+        );
+    }
+    format!(
+        "{}Assetto Corsa no reporta tabla de posiciones ni intervalos con rivales en este tipo de sesión.",
+        source_prefix(state)
+    )
 }
 
 fn build_lap_time_reply(state: &EngineerStateSnapshot) -> String {
@@ -493,6 +561,8 @@ mod tests {
                 is_muted: false,
                 ptt_hotkey: "F8".into(),
                 ptt_controller_label: None,
+                input_level_pct: 0,
+                active_input_device: None,
                 last_error: None,
             },
             radio_log: Vec::new(),

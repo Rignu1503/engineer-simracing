@@ -179,16 +179,29 @@ export function RadioPanel() {
           )}
         </div>
 
-        {/* Live mic status / last STT error (never hidden from the pilot) */}
+        {/* Live mic status + real-time level meter / last STT error (never hidden from the pilot) */}
         {voice?.is_listening ? (
-          <p
+          <div
             role="status"
-            className="shrink-0 truncate rounded-[4px] border border-[#e10600]/40 bg-[#e10600]/10 px-2.5 py-1 text-[11px] font-medium text-white"
+            className="shrink-0 space-y-1 rounded-[4px] border border-[#e10600]/40 bg-[#e10600]/10 px-2.5 py-1.5 text-[11px] font-medium text-white"
           >
-            {voice.ptt_controller_label
-              ? `Escuchando… suelta ${voice.ptt_hotkey.toUpperCase()} o ${voice.ptt_controller_label} para enviar.`
-              : `Escuchando… suelta la tecla ${voice.ptt_hotkey.toUpperCase()} para enviar.`}
-          </p>
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate">
+                {voice.ptt_controller_label
+                  ? `Escuchando… suelta ${voice.ptt_hotkey.toUpperCase()} o ${voice.ptt_controller_label} para enviar.`
+                  : `Escuchando… suelta la tecla ${voice.ptt_hotkey.toUpperCase()} para enviar.`}
+              </span>
+              <span className="shrink-0 font-mono text-[10px] text-[#fca5a5] tabular">
+                {voice.input_level_pct ?? 0}%
+              </span>
+            </div>
+            <div className="h-1 w-full overflow-hidden rounded-full bg-black/50">
+              <div
+                className="h-full bg-[#10b981] transition-[width] duration-75 ease-out"
+                style={{ width: `${Math.max(4, voice.input_level_pct ?? 0)}%` }}
+              />
+            </div>
+          </div>
         ) : voice?.last_error ? (
           <p
             role="status"

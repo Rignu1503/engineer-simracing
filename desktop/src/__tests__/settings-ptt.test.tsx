@@ -362,4 +362,125 @@ describe("SettingsDrawer PTT controller capture, store voice & PitStopPanel >6 c
       ),
     ).toBeInTheDocument();
   });
+
+  it("enumerates microphones, runs live 3s voice test, and renders Diagnostics tab telemetry", async () => {
+    invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "list_audio_input_devices") {
+        return Promise.resolve([
+          {
+            id: "Headset HyperX Cloud",
+            name: "Headset HyperX Cloud",
+            is_default: true,
+            sample_rate_hz: 48000,
+            channels: 1,
+          },
+          {
+            id: "NVIDIA Virtual Audio",
+            name: "NVIDIA Virtual Audio",
+            is_default: false,
+            sample_rate_hz: 48000,
+            channels: 2,
+          },
+        ]);
+      }
+      if (cmd === "update_config") {
+        return Promise.resolve((args as { settings: AppSettings }).settings);
+      }
+      if (cmd === "test_microphone") {
+        return Promise.resolve({
+          succeeded: true,
+          device_name: "Headset HyperX Cloud",
+          capture_duration_ms: 3000,
+          speech_duration_ms: 1420,
+          rms_db: -18.4,
+          peak_db: -6.2,
+          noise_floor_db: -52.1,
+          vad_passed: true,
+          stt_backend: "whisper-server",
+          stt_model: "small-q5_1",
+          inference_latency_ms: 215,
+          transcript: "¿Cuánto falta para el final de la carrera?",
+          normalized_transcript: "cuanto falta para el final de la carrera",
+          matched_intent: "SESSION_REMAINING",
+          intent_confidence: 1.0,
+          engineer_preview_reply: "Faltan 7 vueltas para el final; estás en la vuelta 4 de 10.",
+          advice: "Micrófono y reconocimiento óptimos (-6 dBFS, respuesta en 215 ms).",
+        });
+      }
+      if (cmd === "get_diagnostics") {
+        return Promise.resolve({
+          log_file_path: "C:\\AppData\\FDA Race Engineer\\logs\\fda-engineer.log",
+          stt_backend: "whisper-server",
+          stt_model_resolved: "small-q5_1",
+          whisper_server_warm: true,
+          tts_backend: "windows-sapi",
+          selected_input_device: "Headset HyperX Cloud",
+          active_input_device: "Headset HyperX Cloud",
+          last_voice_capture: {
+            timestamp_ms: 1700000000000,
+            device_name: "Headset HyperX Cloud",
+            native_sample_rate_hz: 48000,
+            channels: 1,
+            capture_duration_ms: 3000,
+            speech_duration_ms: 1420,
+            rms_db: -18.4,
+            peak_db: -6.2,
+            noise_floor_db: -52.1,
+            vad_passed: true,
+            stt_backend: "whisper-server",
+            stt_model: "small-q5_1",
+            inference_latency_ms: 215,
+            raw_transcript: "¿Cuánto falta para el final de la carrera?",
+            normalized_transcript: "cuanto falta para el final de la carrera",
+            matched_intent: "SESSION_REMAINING",
+            intent_confidence: 1.0,
+            match_method: "exact",
+            error_detail: null,
+          },
+          events: [
+            {
+              seq: 1,
+              timestamp_ms: 1700000000000,
+              level: "INFO",
+              subsystem: "VOICE_STT",
+              message: "whisper-server activo en 127.0.0.1:54321 con modelo small-q5_1",
+            },
+          ],
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    useEngineerStore.setState({
+      isSettingsOpen: true,
+      settings: makeSettings({ stt_model: "auto" }),
+    });
+
+    render(<SettingsDrawer />);
+
+    const micSelect = await screen.findByLabelText("Micrófono de entrada");
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("list_audio_input_devices", undefined);
+    });
+    fireEvent.change(micSelect, { target: { value: "Headset HyperX Cloud" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /Probar voz/i }));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("test_microphone", { durationMs: 3000 });
+      expect(
+        screen.getByText("¿Cuánto falta para el final de la carrera?"),
+      ).toBeInTheDocument();
+      expect(screen.getByText(/SESSION_REMAINING/i)).toBeInTheDocument();
+    });
+
+    // Switch to Diagnóstico tab
+    fireEvent.click(screen.getByRole("button", { name: /Diagnóstico/i }));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("get_diagnostics", undefined);
+      expect(screen.getByText(/Warm en RAM/i)).toBeInTheDocument();
+      expect(
+        screen.getByText(/whisper-server activo en 127\.0\.0\.1:54321/i),
+      ).toBeInTheDocument();
+    });
+  });
 });

@@ -1,3 +1,10 @@
+pub mod audio_capture;
+pub mod dsp;
+pub mod hotkey_parser;
+pub mod job_guard;
 pub mod ptt_input;
 pub mod stt;
+pub mod stt_backends;
 pub mod tts;
+pub mod whisper_daemon;
+pub mod win32_gamepad;

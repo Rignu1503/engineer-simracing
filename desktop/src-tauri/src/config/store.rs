@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 use crate::core::errors::DomainError;
-use crate::core::models::{AppSettings, CarProfile};
+use crate::core::models::{AppSettings, CarProfile, CURRENT_CONFIG_VERSION};
 
 const MAX_CACHED_CAR_PROFILES: usize = 512;
 
@@ -46,16 +46,36 @@ impl ConfigStore {
         }
         let raw = fs::read_to_string(&self.settings_path)
             .map_err(|e| DomainError::Configuration(format!("Error leyendo configuración: {e}")))?;
-        serde_json::from_str(&raw)
-            .map_err(|e| DomainError::Configuration(format!("Configuración inválida: {e}")))
+        let mut loaded: AppSettings = serde_json::from_str(&raw)
+            .map_err(|e| DomainError::Configuration(format!("Configuración inválida: {e}")))?;
+
+        // Migrate legacy v1 config ("base" default) to v2 ("auto" -> prefers Small Q5_1 when installed).
+        if loaded.config_version < CURRENT_CONFIG_VERSION {
+            if loaded.stt_model.eq_ignore_ascii_case("base") {
+                loaded.stt_model = "auto".to_string();
+            }
+            loaded.config_version = CURRENT_CONFIG_VERSION;
+            let _ = self.save_settings(&loaded);
+        }
+        loaded.mic_gain_boost_db = loaded.mic_gain_boost_db.clamp(0.0, 18.0);
+        Ok(loaded)
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<AppSettings, DomainError> {
-        let json = serde_json::to_string_pretty(settings)
+        let mut normalized = settings.clone();
+        normalized.config_version = CURRENT_CONFIG_VERSION;
+        normalized.mic_gain_boost_db = normalized.mic_gain_boost_db.clamp(0.0, 18.0);
+        normalized.audio_input_device = normalized
+            .audio_input_device
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let json = serde_json::to_string_pretty(&normalized)
             .map_err(|e| DomainError::Configuration(format!("Error serializando configuración: {e}")))?;
         fs::write(&self.settings_path, json)
             .map_err(|e| DomainError::Configuration(format!("Error guardando configuración: {e}")))?;
-        Ok(settings.clone())
+        Ok(normalized)
     }
 
     fn read_car_profiles_from_disk(&self) -> HashMap<String, CarProfile> {

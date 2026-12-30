@@ -185,6 +185,8 @@ export interface VoiceStatus {
   is_muted: boolean;
   ptt_hotkey: string;
   ptt_controller_label?: string | null;
+  input_level_pct?: number;
+  active_input_device?: string | null;
   last_error: string | null;
 }
 
@@ -397,18 +399,94 @@ export interface AcSetupFileInfo {
 }
 
 export interface AppSettings {
+  config_version?: number;
   simulator_source: SimulatorSource;
   ac_install_dir: string;
   driver_name: string;
   safety_margin_laps: number;
   ptt_hotkey: string;
   ptt_controller_button?: ControllerButtonBinding | null;
+  audio_input_device?: string | null;
+  mic_gain_boost_db?: number;
   pitstop_auto_apply?: boolean;
-  stt_model: "tiny" | "base" | "small";
+  stt_model: "auto" | "tiny" | "base" | "small";
   tts_backend: "auto" | "piper" | "sapi" | "disabled";
   tts_muted: boolean;
   piper_model_path: string;
   radio_brevity: "race_concise" | "detailed";
+}
+
+export type DiagnosticLevel = "INFO" | "WARN" | "ERROR";
+
+export interface DiagnosticEvent {
+  seq: number;
+  timestamp_ms: number;
+  level: DiagnosticLevel;
+  subsystem: string;
+  message: string;
+  detail?: string | null;
+}
+
+export interface AudioInputDeviceInfo {
+  id: string;
+  name: string;
+  is_default: boolean;
+  sample_rate_hz: number;
+  channels: number;
+}
+
+export interface VoiceCaptureDiagnostic {
+  timestamp_ms: number;
+  device_name: string;
+  native_sample_rate_hz: number;
+  channels: number;
+  capture_duration_ms: number;
+  speech_duration_ms: number;
+  rms_db: number;
+  peak_db: number;
+  noise_floor_db: number;
+  vad_passed: boolean;
+  stt_backend: string;
+  stt_model: string;
+  inference_latency_ms: number;
+  raw_transcript: string;
+  normalized_transcript: string;
+  matched_intent?: string | null;
+  intent_confidence: number;
+  match_method: string;
+  error_detail?: string | null;
+}
+
+export interface MicTestResult {
+  succeeded: boolean;
+  device_name: string;
+  capture_duration_ms: number;
+  speech_duration_ms: number;
+  rms_db: number;
+  peak_db: number;
+  noise_floor_db: number;
+  vad_passed: boolean;
+  stt_backend: string;
+  stt_model: string;
+  inference_latency_ms: number;
+  transcript: string;
+  normalized_transcript: string;
+  matched_intent: string;
+  intent_confidence: number;
+  engineer_preview_reply: string;
+  advice: string;
+}
+
+export interface SystemDiagnosticsSnapshot {
+  log_file_path: string;
+  stt_backend: string;
+  stt_model_resolved: string;
+  whisper_server_warm: boolean;
+  tts_backend: string;
+  selected_input_device?: string | null;
+  active_input_device?: string | null;
+  last_voice_capture?: VoiceCaptureDiagnostic | null;
+  events: DiagnosticEvent[];
 }
 
 export interface CarProfile {

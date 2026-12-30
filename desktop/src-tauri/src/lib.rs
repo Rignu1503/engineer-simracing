@@ -1,4 +1,4 @@
-//! FDA Race Engineer library entry wiring Tauri v2 commands and global Push-to-Talk.
+//! FDA Race Engineer library entry wiring Tauri v2 commands, voice diagnostics, and Push-to-Talk.
 
 pub mod ai;
 pub mod analysis;
@@ -15,6 +15,9 @@ use std::sync::Arc;
 
 use tauri::State;
 
+use crate::core::diagnostics::{
+    AudioInputDeviceInfo, MicTestResult, SystemDiagnosticsSnapshot,
+};
 use crate::core::models::{
     AcSetupFileInfo, AppSettings, CarProfile, ControllerButtonBinding, DriverReplyPayload,
     EngineerStateSnapshot, LapComparisonResult, PitConfirmResponse, PitStopPlan, PitStopRequest,
@@ -125,6 +128,35 @@ fn cancel_controller_capture(runtime: RuntimeState<'_>) {
 #[tauri::command]
 fn set_ptt_capture_paused(paused: bool, runtime: RuntimeState<'_>) {
     runtime.set_ptt_capture_paused(paused);
+}
+
+#[tauri::command]
+fn list_audio_input_devices(runtime: RuntimeState<'_>) -> Vec<AudioInputDeviceInfo> {
+    runtime.list_input_microphones()
+}
+
+#[tauri::command]
+async fn test_microphone(
+    duration_ms: Option<u64>,
+    runtime: RuntimeState<'_>,
+) -> Result<MicTestResult, String> {
+    let rt = Arc::clone(&*runtime);
+    let duration = duration_ms.unwrap_or(3000);
+    tauri::async_runtime::spawn_blocking(move || {
+        rt.test_microphone(duration).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Error probando micrófono: {e}"))?
+}
+
+#[tauri::command]
+fn get_diagnostics(runtime: RuntimeState<'_>) -> SystemDiagnosticsSnapshot {
+    runtime.get_diagnostics()
+}
+
+#[tauri::command]
+fn clear_diagnostics(runtime: RuntimeState<'_>) {
+    runtime.clear_diagnostics();
 }
 
 #[tauri::command]
@@ -251,6 +283,10 @@ pub fn run() {
             capture_controller_button,
             cancel_controller_capture,
             set_ptt_capture_paused,
+            list_audio_input_devices,
+            test_microphone,
+            get_diagnostics,
+            clear_diagnostics,
             upsert_car_profile,
             detect_ac_install_dir,
             list_sessions,

@@ -547,6 +547,10 @@ pub struct VoiceStatus {
     pub ptt_hotkey: String,
     #[serde(default)]
     pub ptt_controller_label: Option<String>,
+    #[serde(default)]
+    pub input_level_pct: u8,
+    #[serde(default)]
+    pub active_input_device: Option<String>,
     pub last_error: Option<String>,
 }
 
@@ -845,6 +849,8 @@ pub struct FdaLapFile {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
+    #[serde(default = "default_legacy_config_version")]
+    pub config_version: u32,
     #[serde(default = "default_sim_source")]
     pub simulator_source: String,
     #[serde(default)]
@@ -857,6 +863,10 @@ pub struct AppSettings {
     pub ptt_hotkey: String,
     #[serde(default)]
     pub ptt_controller_button: Option<ControllerButtonBinding>,
+    #[serde(default)]
+    pub audio_input_device: Option<String>,
+    #[serde(default)]
+    pub mic_gain_boost_db: f32,
     #[serde(default = "default_true")]
     pub pitstop_auto_apply: bool,
     #[serde(default = "default_stt_model")]
@@ -871,6 +881,11 @@ pub struct AppSettings {
     pub radio_brevity: String,
 }
 
+pub const CURRENT_CONFIG_VERSION: u32 = 2;
+
+fn default_legacy_config_version() -> u32 {
+    1
+}
 fn default_sim_source() -> String {
     "assetto_corsa".to_string()
 }
@@ -884,7 +899,7 @@ fn default_ptt_hotkey() -> String {
     "f8".to_string()
 }
 fn default_stt_model() -> String {
-    "base".to_string()
+    "auto".to_string()
 }
 fn default_tts_backend() -> String {
     "auto".to_string()
@@ -896,12 +911,15 @@ fn default_radio_brevity() -> String {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            config_version: CURRENT_CONFIG_VERSION,
             simulator_source: default_sim_source(),
             ac_install_dir: String::new(),
             driver_name: default_driver_name(),
             safety_margin_laps: default_safety_margin(),
             ptt_hotkey: default_ptt_hotkey(),
             ptt_controller_button: None,
+            audio_input_device: None,
+            mic_gain_boost_db: 0.0,
             pitstop_auto_apply: true,
             stt_model: default_stt_model(),
             tts_backend: default_tts_backend(),

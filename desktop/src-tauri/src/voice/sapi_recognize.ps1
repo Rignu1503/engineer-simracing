@@ -1,83 +1,75 @@
-param([Parameter(Mandatory = $true)][string]$WavPath)
-$ErrorActionPreference = 'Stop'
+﻿param([Parameter(Mandatory = $true)][string]$WavPath)
+
+$ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Speech
-$info = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers() |
-    Where-Object { $_.Culture.TwoLetterISOLanguageName -eq 'es' } | Select-Object -First 1
-if (-not $info) { [Console]::Error.WriteLine('NO_SPANISH_RECOGNIZER'); exit 3 }
-$engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine($info)
+
+$recInfo = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers() |
+    Where-Object { $_.Culture.TwoLetterISOLanguageName -eq "es" } |
+    Select-Object -First 1
+
+if (-not $recInfo) { exit 2 }
+
+$engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine($recInfo.Id)
 try {
-    # Strict closed-domain race-radio grammar (NO DictationGrammar, which hallucinates random words under engine noise)
-    $queries = @(
-        'cuanto combustible me queda', 'cuanto combustible tengo', 'cuanta gasolina queda', 'combustible', 'gasolina',
-        'cuantas vueltas puedo hacer', 'cuantas vueltas me quedan', 'vueltas de autonomia', 'autonomia',
-        'cuando recomiendas entrar a boxes', 'cuando entro a boxes', 'en que vuelta paro', 'ventana de parada', 'boxes',
-        'como esta mi ritmo', 'como voy de ritmo', 'ritmo',
-        'como estan los neumaticos', 'estado de neumaticos', 'temperatura de neumaticos', 'neumaticos', 'gomas',
-        'a que velocidad voy', 'velocidad', 'en que marcha voy',
-        'en que posicion voy', 'posicion',
-        'cual es mi mejor vuelta', 'mejor vuelta', 'cual fue mi ultima vuelta', 'ultima vuelta',
-        'dame un resumen', 'resumen', 'estado de carrera',
-        'en que curva pierdo mas tiempo', 'donde estoy perdiendo tiempo', 'donde pierdo mas tiempo',
-        'en que curva pierdo tiempo', 'que curva me hace perder mas tiempo',
-        'estado de la parada', 'como va la parada',
-        'prepara una parada', 'prepara parada',
-        'confirmo la parada', 'confirmo', 'confirmado', 'adelante',
-        'cancela la parada', 'cancelar parada', 'cancela', 'aborta la parada'
-    )
-
-    $qChoices = New-Object System.Speech.Recognition.Choices
-    $qChoices.Add([string[]]$queries)
-    $qGb = New-Object System.Speech.Recognition.GrammarBuilder
-    $qGb.Culture = $info.Culture
-    $qGb.Append($qChoices)
-    $engine.LoadGrammar((New-Object System.Speech.Recognition.Grammar($qGb)))
-
-    # Parameterized pit-stop command grammar: "prepara (una) parada con <compuesto> (y <litros> litros)"
-    $openers = New-Object System.Speech.Recognition.Choices @('prepara una parada', 'prepara parada', 'parada en boxes')
-    $compounds = New-Object System.Speech.Recognition.Choices @(
-        'con blandos', 'con medios', 'con duros', 'con lluvia', 'con secos', 'con intermedios',
-        'con neumaticos blandos', 'con neumaticos medios', 'con neumaticos duros', 'con neumaticos de lluvia',
-        'con soft', 'con medium', 'con hard', 'con dry', 'con wet', 'solo combustible', 'solo neumaticos'
-    )
-    $liters = New-Object System.Speech.Recognition.Choices @(
-        'y 5 litros', 'y 10 litros', 'y 15 litros', 'y 20 litros', 'y 25 litros', 'y 30 litros',
-        'y 35 litros', 'y 40 litros', 'y 45 litros', 'y 50 litros', 'y 60 litros', 'y 70 litros', 'y 80 litros'
-    )
-
-    $pitGb1 = New-Object System.Speech.Recognition.GrammarBuilder
-    $pitGb1.Culture = $info.Culture
-    $pitGb1.Append($openers)
-    $pitGb1.Append($compounds)
-    $engine.LoadGrammar((New-Object System.Speech.Recognition.Grammar($pitGb1)))
-
-    $pitGb2 = New-Object System.Speech.Recognition.GrammarBuilder
-    $pitGb2.Culture = $info.Culture
-    $pitGb2.Append($openers)
-    $pitGb2.Append($compounds)
-    $pitGb2.Append($liters)
-    $engine.LoadGrammar((New-Object System.Speech.Recognition.Grammar($pitGb2)))
-
-    $pitGb3 = New-Object System.Speech.Recognition.GrammarBuilder
-    $pitGb3.Culture = $info.Culture
-    $pitGb3.Append($openers)
-    $pitGb3.Append((New-Object System.Speech.Recognition.Choices @(
-        'con 10 litros', 'con 15 litros', 'con 20 litros', 'con 25 litros', 'con 30 litros',
-        'con 35 litros', 'con 40 litros', 'con 50 litros', 'con 60 litros'
+    $phrases = New-Object System.Speech.Recognition.Choices
+    $phrases.Add([string[]]@(
+        "cuánto combustible me queda", "cuánto combustible tengo", "combustible", "gasolina",
+        "cuántas vueltas puedo hacer", "cuántas vueltas quedan", "vueltas de autonomía", "autonomía",
+        "cuánto falta para el final de la carrera", "cuánto tiempo queda", "cuánto queda de carrera",
+        "diferencia con el primero", "diferencia con el líder", "a cuánto está el primero",
+        "cuándo recomiendas entrar a boxes", "cuándo entro a boxes", "ventana de parada",
+        "cómo está mi ritmo", "cómo voy de ritmo", "ritmo", "última vuelta", "mejor vuelta",
+        "en qué curva pierdo más tiempo", "dónde estoy perdiendo tiempo", "dónde pierdo más tiempo",
+        "cómo están los neumáticos", "neumáticos", "temperatura de neumáticos", "desgaste",
+        "estado de la parada", "cuál es el plan de parada",
+        "a qué velocidad voy", "velocidad", "en qué marcha voy", "revoluciones",
+        "en qué posición voy", "cuál es mi posición en pista", "posición", "dame un resumen", "estado",
+        "confirmo", "confirmado", "adelante", "cancela la parada", "cancelar", "aborta"
+    ))
+    $engine.LoadGrammar((New-Object System.Speech.Recognition.Grammar(
+        (New-Object System.Speech.Recognition.GrammarBuilder($phrases))
     )))
-    $engine.LoadGrammar((New-Object System.Speech.Recognition.Grammar($pitGb3)))
+
+    $pitBuilder = New-Object System.Speech.Recognition.GrammarBuilder
+    $pitBuilder.Culture = $recInfo.Culture
+    $pitBuilder.Append((New-Object System.Speech.Recognition.Choices([string[]]@(
+        "prepara una parada", "prepara parada", "programa una parada", "quiero parar", "box", "parada"
+    ))))
+
+    $compoundOpt = New-Object System.Speech.Recognition.GrammarBuilder
+    $compoundOpt.Culture = $recInfo.Culture
+    $compoundOpt.Append((New-Object System.Speech.Recognition.Choices([string[]]@(
+        "con", "con neumáticos", "neumáticos", "compuesto"
+    ))))
+    $compoundOpt.Append((New-Object System.Speech.Recognition.Choices([string[]]@(
+        "soft", "medium", "hard", "blandos", "medios", "duros", "intermedios",
+        "secos", "dry", "slicks", "lluvia", "wet", "mojado"
+    ))))
+    $pitBuilder.Append($compoundOpt, 0, 1)
+
+    $liters = New-Object System.Collections.Generic.List[string]
+    for ($i = 5; $i -le 120; $i += 5) {
+        $liters.Add("$i litros")
+        $liters.Add("y $i litros")
+        $liters.Add("con $i litros")
+        $liters.Add("$i de gasolina")
+    }
+    $pitBuilder.Append((New-Object System.Speech.Recognition.Choices($liters.ToArray())), 0, 1)
+
+    $pitGrammar = New-Object System.Speech.Recognition.Grammar($pitBuilder)
+    $pitGrammar.Priority = 2
+    $engine.LoadGrammar($pitGrammar)
+
+    $dictation = New-Object System.Speech.Recognition.DictationGrammar
+    $dictation.Weight = 0.35
+    $engine.LoadGrammar($dictation)
 
     $engine.SetInputToWaveFile($WavPath)
-    $engine.BabbleTimeout = [TimeSpan]::FromSeconds(0)
-    $engine.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(450)
-    $parts = New-Object System.Collections.Generic.List[string]
-    for ($i = 0; $i -lt 4; $i++) {
-        try { $result = $engine.Recognize() } catch { break }
-        if ($null -eq $result) { break }
-        if ($result.Text -and $result.Confidence -ge 0.35) { $parts.Add($result.Text) }
+    $result = $engine.Recognize()
+    if ($result -and $result.Confidence -ge 0.20) {
+        [Console]::Out.WriteLine($result.Text)
     }
-    [Console]::Out.Write(($parts -join ' ').Trim())
-}
-finally {
+} finally {
     $engine.Dispose()
 }

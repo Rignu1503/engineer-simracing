@@ -2,17 +2,20 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AcSetupFileInfo,
   AppSettings,
+  AudioInputDeviceInfo,
   CarProfile,
   ComparisonRefKind,
   ControllerButtonBinding,
   EngineerStateSnapshot,
   LapComparisonResult,
+  MicTestResult,
   PitStopPlan,
   PitStopPreparePayload,
   ReferenceLapRecord,
   SessionRecord,
   SimulatorSource,
   StoredLapRecord,
+  SystemDiagnosticsSnapshot,
   VoiceStatus,
 } from "../types/engineer";
 
@@ -121,4 +124,16 @@ export const engineerApi = {
 
   setPttCapturePaused: (paused: boolean) =>
     callCommand<void>("set_ptt_capture_paused", { paused }),
+
+  listAudioInputDevices: () =>
+    callCommand<AudioInputDeviceInfo[]>("list_audio_input_devices"),
+
+  testMicrophone: (durationMs = 3000) =>
+    callCommand<MicTestResult>("test_microphone", { durationMs }),
+
+  getDiagnostics: () =>
+    callCommand<SystemDiagnosticsSnapshot>("get_diagnostics"),
+
+  clearDiagnostics: () =>
+    callCommand<void>("clear_diagnostics"),
 };

@@ -128,6 +128,8 @@ function resolveVoice(prev: VoiceStatus | null, next: VoiceStatus): VoiceStatus 
     prev.is_muted === next.is_muted &&
     prev.ptt_hotkey === next.ptt_hotkey &&
     (prev.ptt_controller_label ?? null) === (next.ptt_controller_label ?? null) &&
+    (prev.input_level_pct ?? 0) === (next.input_level_pct ?? 0) &&
+    (prev.active_input_device ?? null) === (next.active_input_device ?? null) &&
     prev.last_error === next.last_error
   ) {
     return prev;
