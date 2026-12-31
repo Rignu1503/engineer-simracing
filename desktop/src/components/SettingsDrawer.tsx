@@ -10,6 +10,7 @@ import type {
   AppSettings,
   AudioInputDeviceInfo,
   DialogueCatalogStatus,
+  LlmInstallProgress,
   LocalLlmStatus,
   MicTestResult,
   SystemDiagnosticsSnapshot,
@@ -60,6 +61,7 @@ export function SettingsDrawer() {
   const [diagnostics, setDiagnostics] = useState<SystemDiagnosticsSnapshot | null>(null);
   const [isLoadingDiagnostics, setIsLoadingDiagnostics] = useState(false);
   const [llmStatus, setLlmStatus] = useState<LocalLlmStatus | null>(null);
+  const [llmInstallProgress, setLlmInstallProgress] = useState<LlmInstallProgress | null>(null);
   const [dialogueStatus, setDialogueStatus] = useState<DialogueCatalogStatus | null>(null);
   const [isTogglingLlm, setIsTogglingLlm] = useState(false);
   const [isReloadingDialogues, setIsReloadingDialogues] = useState(false);
@@ -99,16 +101,48 @@ export function SettingsDrawer() {
 
   const loadAiAndDialogueStatus = useCallback(async () => {
     try {
-      const [llm, dlg] = await Promise.all([
+      const [llm, dlg, prog] = await Promise.all([
         engineerApi.getLocalLlmStatus().catch(() => null),
         engineerApi.getDialogueCatalogStatus().catch(() => null),
+        engineerApi.getLocalLlmInstallProgress().catch(() => null),
       ]);
       if (llm) setLlmStatus(llm);
       if (dlg) setDialogueStatus(dlg);
+      if (prog) setLlmInstallProgress(prog);
     } catch {
       // Non-fatal in headless test mocks
     }
   }, []);
+
+  const isLlmInstalling = Boolean(
+    llmInstallProgress &&
+      ["RESOLVING", "DOWNLOADING_SERVER", "EXTRACTING_SERVER", "DOWNLOADING_MODEL"].includes(
+        llmInstallProgress.state,
+      ),
+  );
+
+  useEffect(() => {
+    if (!isOpen || !isLlmInstalling) return;
+    const id = window.setInterval(() => {
+      void engineerApi
+        .getLocalLlmInstallProgress()
+        .then(async (prog) => {
+          setLlmInstallProgress(prog);
+          if (prog.state === "COMPLETED") {
+            const fresh = await engineerApi.getLocalLlmStatus().catch(() => null);
+            if (fresh) {
+              setLlmStatus(fresh);
+              setDraft((prev) => (prev ? { ...prev, llm_enabled: fresh.enabled } : prev));
+              if (settings) {
+                setSettings({ ...settings, llm_enabled: fresh.enabled });
+              }
+            }
+          }
+        })
+        .catch(() => {});
+    }, 350);
+    return () => window.clearInterval(id);
+  }, [isOpen, isLlmInstalling, setSettings, settings]);
 
   const loadDiagnostics = useCallback(async () => {
     setIsLoadingDiagnostics(true);
@@ -428,6 +462,27 @@ export function SettingsDrawer() {
     }
   };
 
+  const handleStartLlmInstall = async () => {
+    try {
+      const prog = await engineerApi.startLocalLlmInstall();
+      setLlmInstallProgress(prog);
+    } catch (err) {
+      setLastError(
+        err instanceof Error ? err.message : "No se pudo iniciar la instalación de IA Local.",
+      );
+    }
+  };
+
+  const handleCancelLlmInstall = async () => {
+    try {
+      await engineerApi.cancelLocalLlmInstall();
+      const prog = await engineerApi.getLocalLlmInstallProgress().catch(() => null);
+      if (prog) setLlmInstallProgress(prog);
+    } catch {
+      // Non-fatal
+    }
+  };
+
   return (
     <div
       data-testid="settings-drawer"
@@ -543,11 +598,14 @@ export function SettingsDrawer() {
                   <LocalAiDialoguesSection
                     draft={draft}
                     llmStatus={llmStatus}
+                    installProgress={llmInstallProgress}
                     dialogueStatus={dialogueStatus}
                     isTogglingLlm={isTogglingLlm}
                     isReloadingDialogues={isReloadingDialogues}
                     onChangeDraft={setDraft}
                     onToggleLlmImmediate={(enabled) => void handleToggleLlmImmediate(enabled)}
+                    onStartLlmInstall={() => void handleStartLlmInstall()}
+                    onCancelLlmInstall={() => void handleCancelLlmInstall()}
                     onReloadDialogues={() => void handleReloadDialogues()}
                   />
 

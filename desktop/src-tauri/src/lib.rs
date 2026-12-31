@@ -17,6 +17,7 @@ use tauri::State;
 
 use crate::ai::dialogue_catalog::DialogueCatalogStatus;
 use crate::ai::llm_daemon::LocalLlmStatus;
+use crate::ai::llm_installer::LlmInstallProgress;
 use crate::core::diagnostics::{
     AudioInputDeviceInfo, MicTestResult, SystemDiagnosticsSnapshot,
 };
@@ -348,6 +349,21 @@ fn set_local_llm_enabled(
 }
 
 #[tauri::command]
+fn start_local_llm_install(runtime: RuntimeState<'_>) -> LlmInstallProgress {
+    runtime.start_local_llm_install()
+}
+
+#[tauri::command]
+fn get_local_llm_install_progress(runtime: RuntimeState<'_>) -> LlmInstallProgress {
+    runtime.get_local_llm_install_progress()
+}
+
+#[tauri::command]
+fn cancel_local_llm_install(runtime: RuntimeState<'_>) {
+    runtime.cancel_local_llm_install();
+}
+
+#[tauri::command]
 fn get_dialogue_catalog_status(runtime: RuntimeState<'_>) -> DialogueCatalogStatus {
     runtime.get_dialogue_catalog_status()
 }
@@ -475,6 +491,9 @@ pub fn run() {
             list_ac_setups,
             get_local_llm_status,
             set_local_llm_enabled,
+            start_local_llm_install,
+            get_local_llm_install_progress,
+            cancel_local_llm_install,
             get_dialogue_catalog_status,
             reload_dialogue_catalog,
             get_strategy_workspace,

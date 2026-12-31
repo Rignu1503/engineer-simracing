@@ -12,6 +12,7 @@ import type {
   EngineerStateSnapshot,
   FuelStrategySnapshot,
   LapComparisonResult,
+  LlmInstallProgress,
   LocalLlmStatus,
   MicTestResult,
   PitStopPlan,
@@ -203,6 +204,15 @@ export const engineerApi = {
 
   setLocalLlmEnabled: (enabled: boolean) =>
     callCommand<LocalLlmStatus>("set_local_llm_enabled", { enabled }),
+
+  startLocalLlmInstall: () =>
+    callCommand<LlmInstallProgress>("start_local_llm_install"),
+
+  getLocalLlmInstallProgress: () =>
+    callCommand<LlmInstallProgress>("get_local_llm_install_progress"),
+
+  cancelLocalLlmInstall: () =>
+    callCommand<void>("cancel_local_llm_install"),
 
   getDialogueCatalogStatus: () =>
     callCommand<DialogueCatalogStatus>("get_dialogue_catalog_status"),

@@ -691,6 +691,25 @@ export interface LocalLlmStatus {
   last_error: string | null;
 }
 
+export type LlmInstallState =
+  | "IDLE"
+  | "RESOLVING"
+  | "DOWNLOADING_SERVER"
+  | "EXTRACTING_SERVER"
+  | "DOWNLOADING_MODEL"
+  | "COMPLETED"
+  | "CANCELLED"
+  | "ERROR";
+
+export interface LlmInstallProgress {
+  state: LlmInstallState;
+  progress_pct: number;
+  downloaded_mb: number;
+  total_mb: number;
+  stage_label: string;
+  error: string | null;
+}
+
 export interface DialogueCatalogStatus {
   file_path: string;
   loaded_keys: number;

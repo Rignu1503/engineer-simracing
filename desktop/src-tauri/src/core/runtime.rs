@@ -12,6 +12,7 @@ use crate::ai::conversation_memory::ConversationMemory;
 use crate::ai::dialogue_catalog::{DialogueCatalog, DialogueCatalogStatus};
 use crate::ai::intent_parser::IntentType;
 use crate::ai::llm_daemon::{LocalLlmDaemon, LocalLlmStatus};
+use crate::ai::llm_installer::{LlmInstallProgress, LocalLlmInstaller};
 use crate::config::store::{default_app_data_dir, ConfigStore};
 use crate::core::diagnostics::DiagnosticHub;
 use crate::core::errors::DomainError;
@@ -44,6 +45,7 @@ pub struct EngineerRuntime {
     pub(crate) diag: Arc<DiagnosticHub>,
     pub(crate) dialogue_catalog: Arc<DialogueCatalog>,
     pub(crate) llm_daemon: Arc<LocalLlmDaemon>,
+    pub(crate) llm_installer: Arc<LocalLlmInstaller>,
     pub(crate) shared: Arc<RwLock<SharedState>>,
     pub(crate) tts_queue: Arc<VoicePriorityQueue>,
     pub(crate) ptt: Arc<PushToTalkRecorder>,
@@ -66,6 +68,7 @@ impl EngineerRuntime {
         let config_store = Arc::new(ConfigStore::new(data_dir.join("config"))?);
         let dialogue_catalog = Arc::new(DialogueCatalog::load_or_create(config_store.config_dir()));
         let llm_daemon = Arc::new(LocalLlmDaemon::new());
+        let llm_installer = Arc::new(LocalLlmInstaller::new());
         let session_store =
             Arc::new(SessionStore::open(data_dir.join("sessions").join("fda_sessions.db"))?);
 
@@ -212,6 +215,7 @@ impl EngineerRuntime {
                 diag,
                 dialogue_catalog,
                 llm_daemon,
+                llm_installer,
                 shared,
                 tts_queue,
                 ptt,
@@ -259,6 +263,7 @@ impl EngineerRuntime {
     pub fn stop(&self) {
         self.ptt_input.stop();
         self.ptt.shutdown();
+        self.llm_installer.cancel();
         self.llm_daemon.shutdown();
         self.tts_queue.shutdown();
         self.quick_pits_executor.cancel_active();
@@ -371,6 +376,22 @@ impl EngineerRuntime {
         let s = self.get_settings();
         self.llm_daemon
             .status(s.llm_enabled, &s.llm_server_path, &s.llm_model_path)
+    }
+
+    pub fn start_local_llm_install(self: &Arc<Self>) -> LlmInstallProgress {
+        let rt = Arc::clone(self);
+        self.llm_installer
+            .start_install(Arc::clone(&self.diag), move || {
+                let _ = rt.set_local_llm_enabled(true);
+            })
+    }
+
+    pub fn get_local_llm_install_progress(&self) -> LlmInstallProgress {
+        self.llm_installer.progress()
+    }
+
+    pub fn cancel_local_llm_install(&self) {
+        self.llm_installer.cancel();
     }
 
     pub fn set_local_llm_enabled(&self, enabled: bool) -> Result<LocalLlmStatus, DomainError> {

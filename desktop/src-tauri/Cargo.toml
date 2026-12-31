@@ -1,6 +1,6 @@
 [package]
 name = "fda-race-engineer"
-version = "0.1.0"
+version = "0.1.1"
 description = "Ingeniero virtual de competición exclusivo para FDA (Federación De Automovilismo)."
 authors = ["FDA (Federación De Automovilismo)"]
 edition = "2021"

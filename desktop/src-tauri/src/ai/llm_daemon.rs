@@ -330,7 +330,7 @@ impl LocalLlmDaemon {
         let assets = discover_llm_assets(server_override, model_override);
         if !assets.is_complete() {
             let msg = format!(
-                "Modo IA Local activado, pero faltan archivos en {}: coloca llama-server.exe y qwen2.5-1.5b-instruct-q4_k_m.gguf",
+                "Faltan archivos de IA Local en {}. Pulsa «Instalar IA (~1.1 GB)» en Configuración para descargarlos en 1 clic.",
                 assets.expected_dir.display()
             );
             if let Ok(mut m) = self.meta.lock() {
@@ -338,6 +338,10 @@ impl LocalLlmDaemon {
             }
             diag.warn("AI_LLM", msg, None);
             return;
+        }
+
+        if let Ok(mut m) = self.meta.lock() {
+            m.last_error = None;
         }
 
         let daemon = Arc::clone(self);

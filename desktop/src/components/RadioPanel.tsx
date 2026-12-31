@@ -52,6 +52,7 @@ export function RadioPanel() {
   const voice = useVoice();
   const settings = useEngineerStore((s) => s.settings);
   const setSettings = useEngineerStore((s) => s.setSettings);
+  const setSettingsOpen = useEngineerStore((s) => s.setSettingsOpen);
   const setLastError = useEngineerStore((s) => s.setLastError);
 
   const [inputText, setInputText] = useState("");
@@ -112,7 +113,15 @@ export function RadioPanel() {
     setLastError(null);
     const nextEnabled = !isLlmActive;
     try {
-      await engineerApi.setLocalLlmEnabled(nextEnabled);
+      const status = await engineerApi.setLocalLlmEnabled(nextEnabled);
+      if (nextEnabled && status && !status.assets_ready) {
+        await engineerApi.setLocalLlmEnabled(false).catch(() => null);
+        if (settings) {
+          setSettings({ ...settings, llm_enabled: false });
+        }
+        setSettingsOpen(true);
+        return;
+      }
       if (settings) {
         setSettings({ ...settings, llm_enabled: nextEnabled });
       }

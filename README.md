@@ -34,8 +34,8 @@ Ingeniero virtual de competición exclusivo para **FDA (Federación De Automovil
 Los binarios oficiales de Windows se publican automáticamente en [**GitHub Releases**](https://github.com/Rignu1503/engineer-simracing/releases) al crear un tag `v*`, o se generan localmente con `pnpm --dir desktop tauri build`:
 
 - **Ejecutable portable:** `desktop\src-tauri\target\release\fda-race-engineer.exe`
-- **Instalador Windows (NSIS):** `desktop\src-tauri\target\release\bundle\nsis\FDA Race Engineer_0.1.0_x64-setup.exe`
-- **Instalador Windows (MSI):** `desktop\src-tauri\target\release\bundle\msi\FDA Race Engineer_0.1.0_x64_en-US.msi`
+- **Instalador Windows (NSIS):** `desktop\src-tauri\target\release\bundle\nsis\FDA Race Engineer_0.1.1_x64-setup.exe`
+- **Instalador Windows (MSI):** `desktop\src-tauri\target\release\bundle\msi\FDA Race Engineer_0.1.1_x64_en-US.msi`
 - **Sonda CLI AC1:** `desktop\src-tauri\target\release\ac1-probe.exe`
 
 ## Voz e IA local opcional (Whisper.cpp / Piper / Llama.cpp)
@@ -44,7 +44,7 @@ Los archivos se buscan en `%APPDATA%\FDA Race Engineer\models\` (o junto al `.ex
 
 - **Reconocimiento de voz (STT):** coloca `whisper-server.exe` / `whisper-cli.exe` y `ggml-base.bin` (o `ggml-tiny.bin` / `ggml-small.bin`) en `models\whisper\`.
 - **Voz neural (TTS Piper):** coloca `piper.exe` y una voz en español `.onnx` + `.onnx.json` en `models\piper\`. Si no está presente, FDA usa automáticamente **Windows SAPI** en español.
-- **Modo IA Local (opcional):** coloca `llama-server.exe` y `qwen2.5-1.5b-instruct-q4_k_m.gguf` en `models\llm\` (o configura rutas personalizadas en Configuración).
+- **Modo IA Local (opcional — instalación en 1 clic):** desde **Configuración → Modo IA Conversacional Local**, pulsa **`Instalar IA (~1.1 GB)`** para descargar e instalar automáticamente `llama-server.exe` y `qwen2.5-1.5b-instruct-q4_k_m.gguf` en `models\llm\` con barra de progreso. También puedes configurar rutas personalizadas manualmente.
 
 ## Comandos de desarrollo y verificación
 
@@ -63,8 +63,10 @@ pnpm --dir desktop test -- --run
 pnpm --dir desktop tauri build
 ```
 
-## Documentación técnica
+## Documentación técnica y guías
 
+- [docs/guia_piloto.md](docs/guia_piloto.md) — Guía rápida para pilotos de simracing
+- [docs/roadmap.md](docs/roadmap.md) — Próximos alcances (incluye compatibilidad futura con Real Penalty)
 - [docs/architecture.md](docs/architecture.md)
 - [docs/ac1_shared_memory_notes.md](docs/ac1_shared_memory_notes.md)
 - [docs/pitstop_limitations.md](docs/pitstop_limitations.md)
